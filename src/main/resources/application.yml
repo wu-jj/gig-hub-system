@@ -1,0 +1,61 @@
+server:
+  port: 8077
+  servlet:
+    session:
+      timeout: 1h
+
+spring:
+  application:
+    name: service-gig-hub
+  jackson:
+    time-zone: GMT+8
+    date-format: yyyy-MM-dd HH:mm:ss
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: jdbc:mysql://TODO:3306/knowledge?allowPublicKeyRetrieval=true&useSSL=false&serverTimezone=UTC
+    username: root
+    password: TODO
+    type: com.zaxxer.hikari.HikariDataSource
+    hikari:
+      pool-name: HikariPool
+      minimum-idle: 5
+      maximum-pool-size: 20
+      idle-timeout: 30000
+      max-lifetime: 1800000
+      connection-timeout: 30000
+  jpa:
+    show-sql: true
+    properties:
+      hibernate:
+        generate_statistics: true
+        jdbc:
+          batch_size: 20000
+        order_updates: true
+  data:
+    redis:
+      host: TODO
+      port: 6379
+      timeout: 3000ms
+      database: 0
+      password: TODO
+
+
+
+
+security:
+  permit:
+    publicUris: # the listed urls will be allowed without authentication
+      - /user/register
+      - /static/**
+      - /swagger-ui/**
+      - /swagger-ui
+      - /swagger-config/**
+      - /v3/**
+      - /manifest.json
+      - /sso/login
+      - /oauth/token
+      - /error
+      - /actuator/**
+    #      - /**
+    authenticated-uris: # the listed urls will be allowed with authentication, no need to be authorized with roles
+      - /**
