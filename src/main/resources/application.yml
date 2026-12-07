@@ -12,9 +12,9 @@ spring:
     date-format: yyyy-MM-dd HH:mm:ss
   datasource:
     driver-class-name: com.mysql.cj.jdbc.Driver
-    url: jdbc:mysql://TODO:3306/knowledge?allowPublicKeyRetrieval=true&useSSL=false&serverTimezone=UTC
-    username: root
-    password: TODO
+    url: jdbc:mysql://139.224.192.173:3306/workshop?allowPublicKeyRetrieval=true&useSSL=false&serverTimezone=UTC
+    username: admin
+    password: Admin@2024!
     type: com.zaxxer.hikari.HikariDataSource
     hikari:
       pool-name: HikariPool
@@ -33,11 +33,10 @@ spring:
         order_updates: true
   data:
     redis:
-      host: TODO
+      host: 139.224.192.173
       port: 6379
       timeout: 3000ms
       database: 0
-      password: TODO
 
 
 
