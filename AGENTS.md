@@ -13,7 +13,7 @@
 
 - Java 21 / Spring Boot 3.5.3 / Maven（pom.xml，无 Gradle Wrapper），包根 `com.scxd.gig`，服务端口 8077。
 - 主要依赖：Spring Security、Spring Data JPA、Spring Session Data Redis、springdoc-openapi、Resilience4j、fastjson、Lombok、阿里云 OSS。
-- 现有模块：`security`（认证、会话、RBAC 用户/角色/权限）、`order`（空骨架）、`application`（统一请求/响应与全局异常）、`util`。
+- 现有模块：`security`（认证、会话、RBAC 用户/角色/权限）、`application`（统一请求/响应与全局异常）、`util`；业务模块为 `organization`/`catalog`（基础资料）、`debug`（调试线）、`repair`（维修线）、`purchase`（采购支线）、`attachment`（MinIO 附件）、`notification`（消息待办）、`audit`（事件流水）、`idempotency`（写动作幂等）、`sequence`（单号）、`storage`（对象存储）。原 `order` 空骨架已删除，调试与维修分别由 `debug`、`repair` 承载。
 - 当前无 src/test 测试与 docs/openapi.json；新增功能应补充原生 JUnit / Spring Boot 测试，接口文档由 springdoc 生成（/swagger-ui、/v3/api-docs）。
 
 ## 后端约定

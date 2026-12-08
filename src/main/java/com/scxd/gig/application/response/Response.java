@@ -37,6 +37,20 @@ public record Response<T>(
         return new Response<>(403, "", null);
     }
 
+    /**
+     * 已认证但无权办理该动作。HTTP 状态码同样为 403，不可被业务成功码掩盖。
+     */
+    public static <T> Response<T> forbidden(String message) {
+        return new Response<>(403, message, null);
+    }
+
+    /**
+     * 业务状态或版本冲突，前端据此刷新当前单据后重试。
+     */
+    public static <T> Response<T> conflict(String message) {
+        return new Response<>(409, message, null);
+    }
+
     public static <T> Response<T> notAuthenticated(String message) {
         return new Response<>(401, message, null);
     }

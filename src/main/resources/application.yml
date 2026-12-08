@@ -10,6 +10,10 @@ spring:
   jackson:
     time-zone: GMT+8
     date-format: yyyy-MM-dd HH:mm:ss
+  servlet:
+    multipart:
+      max-file-size: 20MB
+      max-request-size: 25MB
   datasource:
     driver-class-name: com.mysql.cj.jdbc.Driver
     url: jdbc:mysql://139.224.192.173:3306/workshop?allowPublicKeyRetrieval=true&useSSL=false&serverTimezone=UTC
@@ -43,18 +47,30 @@ spring:
 
 security:
   permit:
-    publicUris: # the listed urls will be allowed without authentication
-      - /user/register
+    # 免认证放行只保留文档、静态资源与错误页；业务接口一律走 RBAC，默认拒绝。
+    # 账号注册、SSO、OAuth 与监控端点不再免认证放行：
+    #   /user/register 由权限 100014 收敛为仅超级管理员可用；
+    #   /sso/login、/oauth/token、/actuator/** 当前无对应端点，移除无效放行避免将来误接入。
+    publicUris:
       - /static/**
       - /swagger-ui/**
       - /swagger-ui
       - /swagger-config/**
       - /v3/**
       - /manifest.json
-      - /sso/login
-      - /oauth/token
       - /error
-      - /actuator/**
-    #      - /**
-    authenticated-uris: # the listed urls will be allowed with authentication, no need to be authorized with roles
-      - /**
+    # 仅要求登录、不做 URI 权限校验的白名单；其余请求一律由 ApiAuthorizationManager 按
+    # permission.permissions 中的 "METHOD-/uri" 模式判定，默认拒绝。
+    authenticated-uris:
+      - /login
+      - /user/me
+
+storage:
+  minio:
+    enabled: ${MINIO_ENABLED:false}
+    endpoint: ${MINIO_ENDPOINT:}
+    bucket: ${MINIO_BUCKET:}
+    access-key: ${MINIO_ACCESS_KEY:}
+    secret-key: ${MINIO_SECRET_KEY:}
+    region: ${MINIO_REGION:}
+    presign-expiry-seconds: ${MINIO_PRESIGN_EXPIRY_SECONDS:900}

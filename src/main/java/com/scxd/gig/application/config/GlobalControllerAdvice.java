@@ -2,9 +2,14 @@ package com.scxd.gig.application.config;
 
 import com.fasterxml.jackson.databind.exc.MismatchedInputException;
 import com.scxd.gig.application.response.Response;
+import com.scxd.gig.exception.BusinessConflictException;
+import com.scxd.gig.exception.ForbiddenException;
 import com.scxd.gig.exception.ServiceException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.support.DefaultMessageSourceResolvable;
+import org.springframework.dao.OptimisticLockingFailureException;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
@@ -27,6 +32,34 @@ public class GlobalControllerAdvice {
     @ExceptionHandler(ServiceException.class)
     public Response<String> handle(ServiceException e) {
         return Response.failed(e.getMessage());
+    }
+
+    /**
+     * 权限不足：账号已认证但无权办理（角色、车间、端范围或数据范围不符）。
+     * 必须返回 HTTP 403，不得以业务成功码或 200 掩盖。
+     */
+    @ExceptionHandler(ForbiddenException.class)
+    public ResponseEntity<Response<String>> handle(ForbiddenException e) {
+        log.warn("业务权限不足：{}", e.getMessage());
+        return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Response.forbidden(e.getMessage()));
+    }
+
+    /**
+     * 业务状态或版本冲突：单据已被他人处理、版本过期或互斥动作已被抢先。
+     */
+    @ExceptionHandler(BusinessConflictException.class)
+    public ResponseEntity<Response<String>> handle(BusinessConflictException e) {
+        log.warn("业务冲突：{}", e.getMessage());
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(Response.conflict(e.getMessage()));
+    }
+
+    /**
+     * 乐观锁版本过期：单据在本次提交期间已被其他请求推进。
+     */
+    @ExceptionHandler(OptimisticLockingFailureException.class)
+    public ResponseEntity<Response<String>> handle(OptimisticLockingFailureException e) {
+        log.warn("业务版本冲突：{}", e.getMessage());
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(Response.conflict("单据已被他人处理，请刷新后重试"));
     }
 
     /**

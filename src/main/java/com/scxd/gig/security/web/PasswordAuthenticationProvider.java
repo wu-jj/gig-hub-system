@@ -1,5 +1,7 @@
 package com.scxd.gig.security.web;
 
+import com.scxd.gig.security.authentication.user.domain.UserInfo;
+import com.scxd.gig.security.authorization.ClientType;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -31,6 +33,10 @@ public class PasswordAuthenticationProvider extends AbstractUserDetailsAuthentic
         String password = authentication.getCredentials().toString();
         if (!this.passwordEncoder.matches(password, userDetails.getPassword())) {
             throw new BadCredentialsException("密码不正确！");
+        }
+        if (userDetails instanceof UserInfo userInfo && !userInfo.allowsClient(ClientType.current())) {
+            log.warn("账号 {} 无 {} 端使用权限", userInfo.getUsername(), ClientType.current());
+            throw new ClientScopeAuthenticationException("当前账号无该端使用权限，请使用正确的端登录");
         }
     }
 
