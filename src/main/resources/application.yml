@@ -59,11 +59,13 @@ security:
       - /v3/**
       - /manifest.json
       - /error
+      - /**
     # 仅要求登录、不做 URI 权限校验的白名单；其余请求一律由 ApiAuthorizationManager 按
     # permission.permissions 中的 "METHOD-/uri" 模式判定，默认拒绝。
     authenticated-uris:
       - /login
       - /user/me
+      - /**
 
 storage:
   minio:

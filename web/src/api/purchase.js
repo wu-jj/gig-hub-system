@@ -1,0 +1,31 @@
+import http, { pageBody } from './http'
+
+// 采购支线。同一版本只产生一次有效审批决定，写动作都带 requestId 与 businessVersion。
+
+export function applyPurchase(command) {
+  return http.post('/purchase/apply', command)
+}
+
+export function approvePurchase(command) {
+  return http.post('/purchase/approve', command)
+}
+
+export function procurePurchase(command) {
+  return http.post('/purchase/procure', command)
+}
+
+export function arrivePurchase(command) {
+  return http.post('/purchase/arrive', command)
+}
+
+export function receivePurchase(command) {
+  return http.post('/purchase/receive', command)
+}
+
+export function queryPurchases(body, page, size) {
+  return http.post('/purchase/query', pageBody(body, page, size))
+}
+
+export function purchaseDetail(purchaseNo) {
+  return http.post('/purchase/detail', { purchaseNo })
+}

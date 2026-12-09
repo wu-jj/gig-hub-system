@@ -1,0 +1,34 @@
+package com.scxd.gig.app.data.repository
+
+import com.scxd.gig.app.core.network.ApiClient
+import com.scxd.gig.app.core.network.apiData
+import com.scxd.gig.app.data.model.FaultTypeDto
+import com.scxd.gig.app.data.model.FixtureAssetDto
+import com.scxd.gig.app.data.model.MachineDto
+import com.scxd.gig.app.data.model.ProcessDto
+import com.scxd.gig.app.data.model.ProductDto
+
+/**
+ * 基础资料只读。
+ * App 不维护组织与台账，只在派单与报修时按本车间读取可选项；停用资料不进入候选。
+ */
+class CatalogRepository(private val apiClient: ApiClient) {
+
+    private val service get() = apiClient.service
+
+    suspend fun machines(workshopId: Long): Result<List<MachineDto>> =
+        apiData { service.machines(workshopId = workshopId, status = ENABLED) }
+
+    suspend fun fixtures(workshopId: Long): Result<List<FixtureAssetDto>> =
+        apiData { service.fixtures(workshopId = workshopId, status = ENABLED) }
+
+    suspend fun products(): Result<List<ProductDto>> = apiData { service.products(status = ENABLED) }
+
+    suspend fun processes(): Result<List<ProcessDto>> = apiData { service.processes(status = ENABLED) }
+
+    suspend fun faultTypes(): Result<List<FaultTypeDto>> = apiData { service.faultTypes(status = ENABLED) }
+
+    private companion object {
+        const val ENABLED = "ENABLED"
+    }
+}

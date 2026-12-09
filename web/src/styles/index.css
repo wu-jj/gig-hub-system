@@ -1,0 +1,106 @@
+:root {
+  --gig-page-bg: #f2f4f7;
+  --gig-border: #e4e7ed;
+  --gig-text-secondary: #606266;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  background-color: var(--gig-page-bg);
+  font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Helvetica Neue', Arial, sans-serif;
+  font-size: 14px;
+  color: #303133;
+}
+
+/* 页面容器 */
+.gig-page {
+  padding: 16px;
+}
+
+.gig-card {
+  background: #fff;
+  border: 1px solid var(--gig-border);
+  border-radius: 6px;
+  padding: 16px;
+}
+
+.gig-card + .gig-card {
+  margin-top: 12px;
+}
+
+.gig-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  margin-bottom: 12px;
+}
+
+.gig-toolbar .el-input,
+.gig-toolbar .el-select,
+.gig-toolbar .el-date-editor {
+  width: 200px;
+}
+
+.gig-toolbar-spacer {
+  flex: 1;
+}
+
+.gig-pager {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 12px;
+}
+
+.gig-section-title {
+  font-size: 15px;
+  font-weight: 600;
+  margin: 0 0 12px;
+  padding-left: 8px;
+  border-left: 3px solid var(--el-color-primary);
+}
+
+.gig-muted {
+  color: var(--gig-text-secondary);
+}
+
+.gig-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+
+.gig-detail-label {
+  color: var(--gig-text-secondary);
+  font-size: 12px;
+}
+
+.gig-readonly-tip {
+  color: var(--gig-text-secondary);
+  font-size: 12px;
+  margin-left: 8px;
+}
+
+/* 表格里的长文本 */
+.gig-ellipsis {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+
+.el-table .cell {
+  word-break: break-word;
+}

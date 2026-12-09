@@ -1,0 +1,103 @@
+package com.scxd.gig.app.data.local
+
+import androidx.room.Dao
+import androidx.room.Database
+import androidx.room.Delete
+import androidx.room.Entity
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.PrimaryKey
+import androidx.room.Query
+import androidx.room.RoomDatabase
+import kotlinx.coroutines.flow.Flow
+
+/**
+ * 弱网暂存的照片。
+ *
+ * 需求 FE-28：本地暂存要显示待同步，只有服务器确认后才计入有效照片；
+ * 补传前要先按当前权限与批次校验；clientRecordId 稳定，重传不产生重复凭证。
+ * 因此这里不存"有效照片"，只存尚未被服务器确认的本地记录，
+ * 已确认的照片以详情接口返回的附件列表为准。
+ */
+@Entity(tableName = "pending_photo")
+data class PendingPhotoEntity(
+    /** 本地记录号，重传保持不变；后端据此识别同一张照片。 */
+    @PrimaryKey
+    val clientRecordId: String,
+    val bizType: String,
+    val bizNo: String,
+    val stage: String,
+    val roundNo: Int? = null,
+    val dispatchNo: Int? = null,
+    val purchaseVersion: Int? = null,
+    val machineCode: String? = null,
+    /** 拍摄时间（设备时间），ISO-8601。 */
+    val shotAt: String,
+    val relatedOriginalNo: String? = null,
+    val supplementReason: String? = null,
+    val filePath: String,
+    /** 归属账号标识；退出或切换账号后不跨账号补传，避免把别人的凭证传到自己名下。 */
+    val ownerUserId: Long? = null,
+    val ownerSnapshot: String? = null,
+    /** PENDING 待同步 / FAILED 上传失败待重试 / REJECTED 服务端拒绝需人工处理。 */
+    val syncStatus: String = STATUS_PENDING,
+    val attemptCount: Int = 0,
+    val lastError: String? = null,
+    /** 服务器确认后的附件编号；确认后本地记录即可清理。 */
+    val attachmentNo: String? = null,
+    val createdAt: Long = System.currentTimeMillis()
+) {
+    companion object {
+        const val STATUS_PENDING = "PENDING"
+        const val STATUS_FAILED = "FAILED"
+        const val STATUS_REJECTED = "REJECTED"
+
+        val RETRYABLE = listOf(STATUS_PENDING, STATUS_FAILED)
+    }
+}
+
+@Dao
+interface PendingPhotoDao {
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: PendingPhotoEntity)
+
+    @Delete
+    suspend fun delete(entity: PendingPhotoEntity)
+
+    @Query("SELECT * FROM pending_photo ORDER BY createdAt ASC")
+    fun observeAll(): Flow<List<PendingPhotoEntity>>
+
+    @Query("SELECT * FROM pending_photo WHERE bizType = :bizType AND bizNo = :bizNo ORDER BY createdAt ASC")
+    fun observeByBiz(bizType: String, bizNo: String): Flow<List<PendingPhotoEntity>>
+
+    @Query("SELECT * FROM pending_photo WHERE bizType = :bizType AND bizNo = :bizNo ORDER BY createdAt ASC")
+    suspend fun listByBiz(bizType: String, bizNo: String): List<PendingPhotoEntity>
+
+    @Query("SELECT * FROM pending_photo WHERE clientRecordId = :clientRecordId LIMIT 1")
+    suspend fun findById(clientRecordId: String): PendingPhotoEntity?
+
+    /** 可补传的记录：只取当前登录账号名下的，避免跨账号补传。 */
+    @Query(
+        "SELECT * FROM pending_photo WHERE ownerUserId = :ownerUserId " +
+            "AND syncStatus IN ('PENDING','FAILED') ORDER BY createdAt ASC"
+    )
+    suspend fun claimable(ownerUserId: Long): List<PendingPhotoEntity>
+
+    @Query("UPDATE pending_photo SET syncStatus = :status, lastError = :error, attemptCount = attemptCount + 1 WHERE clientRecordId = :clientRecordId")
+    suspend fun markFailure(clientRecordId: String, status: String, error: String?)
+
+    @Query("UPDATE pending_photo SET syncStatus = :status, attachmentNo = :attachmentNo, lastError = NULL WHERE clientRecordId = :clientRecordId")
+    suspend fun markConfirmed(clientRecordId: String, attachmentNo: String?, status: String)
+
+    @Query("SELECT COUNT(*) FROM pending_photo WHERE syncStatus != 'CONFIRMED'")
+    fun observePendingCount(): Flow<Int>
+
+    @Query("DELETE FROM pending_photo WHERE clientRecordId = :clientRecordId")
+    suspend fun deleteById(clientRecordId: String)
+}
+
+@Database(entities = [PendingPhotoEntity::class], version = 1, exportSchema = false)
+abstract class AppDatabase : RoomDatabase() {
+    abstract fun pendingPhotoDao(): PendingPhotoDao
+}

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- 相机原始照片与待上传暂存文件统一放在应用私有目录，不写入公共存储。 -->
+    <files-path
+        name="photos"
+        path="photos/" />
+    <cache-path
+        name="cache_photos"
+        path="photos/" />
+</paths>
