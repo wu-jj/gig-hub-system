@@ -16,9 +16,11 @@ spring:
       max-request-size: 25MB
   datasource:
     driver-class-name: com.mysql.cj.jdbc.Driver
-    url: jdbc:mysql://139.224.192.173:3306/workshop?allowPublicKeyRetrieval=true&useSSL=false&serverTimezone=UTC
+    url: jdbc:mysql://localhost:3306/workshop?allowPublicKeyRetrieval=true&useSSL=false&serverTimezone=UTC
     username: admin
     password: Admin@2024!
+#    username: root
+#    password: 1977113a
     type: com.zaxxer.hikari.HikariDataSource
     hikari:
       pool-name: HikariPool

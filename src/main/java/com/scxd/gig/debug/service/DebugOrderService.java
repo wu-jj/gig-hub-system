@@ -902,7 +902,9 @@ public class DebugOrderService {
         OperatorContext operator = currentOperatorService.current();
         Long workshopId = resolveReadWorkshop(operator);
         Long assigneeId = resolveForcedAssignee(operator);
-        Sort sort = Sort.by(Sort.Order.desc("firstDispatchedAt").nullsLast(), Sort.Order.desc("id"));
+        // Spring Data JPA 的 Criteria 路径不支持 nullsLast()/nullsFirst()，会抛 UnsupportedOperationException；
+        // MySQL 的 ORDER BY ... DESC 天然把 NULL 排在末尾，与 nullsLast() 语义一致。
+        Sort sort = Sort.by(Sort.Order.desc("firstDispatchedAt"), Sort.Order.desc("id"));
         return debugOrderRepository
                 .findAll(debugOrderRepository.toSpecification(workshopId, assigneeId, request.body()),
                         PageRequest.of(request.page() - 1, request.size(), sort))

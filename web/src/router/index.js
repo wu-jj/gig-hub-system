@@ -18,13 +18,25 @@ const routes = [
         path: 'workbench',
         name: 'Workbench',
         component: () => import('@/views/workbench/WorkbenchView.vue'),
-        meta: { title: '工作台', icon: 'HomeFilled' }
+        meta: { title: '工作台', group: 'work' }
+      },
+      {
+        path: 'todos',
+        name: 'TodoList',
+        component: () => import('@/views/notification/TodoList.vue'),
+        meta: { title: '我的待办', perm: PERM.TODO_QUERY, group: 'work', badge: 'todo' }
+      },
+      {
+        path: 'messages',
+        name: 'MessageList',
+        component: () => import('@/views/notification/MessageList.vue'),
+        meta: { title: '站内消息', perm: PERM.MESSAGE_QUERY, group: 'work', badge: 'message' }
       },
       {
         path: 'debug/orders',
         name: 'DebugOrderList',
         component: () => import('@/views/debug/DebugOrderList.vue'),
-        meta: { title: '调试单', perm: PERM.DEBUG_QUERY, icon: 'SetUp' }
+        meta: { title: '调试工单', perm: PERM.DEBUG_QUERY, group: 'debug' }
       },
       {
         path: 'debug/orders/:orderNo',
@@ -36,13 +48,13 @@ const routes = [
         path: 'debug/inspection-pool',
         name: 'InspectionPool',
         component: () => import('@/views/debug/InspectionPool.vue'),
-        meta: { title: '本车间待检池', perm: PERM.DEBUG_INSPECTION_POOL, icon: 'Checked' }
+        meta: { title: '检验进度与记录', perm: PERM.DEBUG_INSPECTION_POOL, group: 'debug' }
       },
       {
         path: 'repair/orders',
         name: 'RepairOrderList',
         component: () => import('@/views/repair/RepairOrderList.vue'),
-        meta: { title: '维修单', perm: PERM.REPAIR_QUERY, icon: 'Tools' }
+        meta: { title: '维修工单', perm: PERM.REPAIR_QUERY, group: 'repair' }
       },
       {
         path: 'repair/orders/:repairNo',
@@ -54,7 +66,12 @@ const routes = [
         path: 'purchase/orders',
         name: 'PurchaseOrderList',
         component: () => import('@/views/purchase/PurchaseOrderList.vue'),
-        meta: { title: '采购审批与跟进', perm: PERM.PURCHASE_QUERY, icon: 'ShoppingCart' }
+        meta: {
+          title: '采购审批与跟进',
+          perm: PERM.PURCHASE_QUERY,
+          group: 'repair',
+          badge: 'purchaseApproval'
+        }
       },
       {
         path: 'purchase/orders/:purchaseNo',
@@ -63,46 +80,34 @@ const routes = [
         meta: { title: '采购单详情', perm: PERM.PURCHASE_DETAIL, hidden: true }
       },
       {
-        path: 'messages',
-        name: 'MessageList',
-        component: () => import('@/views/notification/MessageList.vue'),
-        meta: { title: '站内消息', perm: PERM.MESSAGE_QUERY, icon: 'Bell' }
-      },
-      {
-        path: 'todos',
-        name: 'TodoList',
-        component: () => import('@/views/notification/TodoList.vue'),
-        meta: { title: '我的待办', perm: PERM.TODO_QUERY, icon: 'List' }
-      },
-      {
         path: 'organization',
         name: 'Organization',
         component: () => import('@/views/organization/OrganizationView.vue'),
-        meta: { title: '组织与设备台账', perm: PERM.FACTORY_QUERY, icon: 'OfficeBuilding' }
+        meta: { title: '组织与设备台账', perm: PERM.FACTORY_QUERY, group: 'basic' }
       },
       {
         path: 'catalog',
         name: 'Catalog',
         component: () => import('@/views/catalog/CatalogView.vue'),
-        meta: { title: '产品工序与故障分类', perm: PERM.PRODUCT_QUERY, icon: 'Collection' }
+        meta: { title: '产品工序与故障分类', perm: PERM.PRODUCT_QUERY, group: 'basic' }
       },
       {
         path: 'accounts',
         name: 'AccountList',
         component: () => import('@/views/account/AccountList.vue'),
-        meta: { title: '账号与授权', perm: PERM.USER_LIST, icon: 'User' }
+        meta: { title: '账号与授权', perm: PERM.USER_LIST, group: 'system' }
       },
       {
         path: 'roles',
         name: 'RoleList',
         component: () => import('@/views/account/RoleList.vue'),
-        meta: { title: '角色与权限', perm: PERM.ROLE_MANAGE, icon: 'Lock' }
+        meta: { title: '角色与权限', perm: PERM.ROLE_MANAGE, group: 'system' }
       },
       {
         path: 'audit',
         name: 'AuditQuery',
         component: () => import('@/views/audit/AuditQuery.vue'),
-        meta: { title: '审计流水', perm: PERM.AUDIT_QUERY, icon: 'DocumentChecked' }
+        meta: { title: '审计流水', perm: PERM.AUDIT_QUERY, group: 'system' }
       }
     ]
   },
@@ -133,15 +138,35 @@ router.beforeEach((to) => {
   return true
 })
 
-// 侧边栏菜单：按当前账号权限过滤，隐藏详情类路由。
-export function menuItems() {
+// 侧边栏分组顺序与名称。路由 meta.group 指向这里的 key，meta.badge 指向角标数据源。
+export const MENU_GROUPS = [
+  { key: 'work', title: '工作中心' },
+  { key: 'debug', title: '调试管理' },
+  { key: 'repair', title: '维修管理' },
+  { key: 'basic', title: '基础资料' },
+  { key: 'system', title: '系统管理' }
+]
+
+// 侧边栏菜单：按分组聚合，按当前账号权限过滤，隐藏详情类路由与没有可见项的分组。
+export function menuGroups() {
   const auth = useAuthStore()
   const root = routes.find((route) => route.path === '/')
-  return (root?.children ?? []).filter((child) => {
+  const visible = (root?.children ?? []).filter((child) => {
     if (child.meta?.hidden) return false
     if (!child.meta?.perm) return true
     return auth.has(child.meta.perm)
   })
+  return MENU_GROUPS.map((group) => ({
+    key: group.key,
+    title: group.title,
+    items: visible
+      .filter((child) => child.meta?.group === group.key)
+      .map((child) => ({
+        path: '/' + child.path,
+        title: child.meta.title,
+        badge: child.meta.badge ?? null
+      }))
+  })).filter((group) => group.items.length > 0)
 }
 
 export default router
