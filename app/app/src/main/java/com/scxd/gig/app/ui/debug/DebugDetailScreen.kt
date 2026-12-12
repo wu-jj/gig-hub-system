@@ -21,18 +21,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
 import com.scxd.gig.app.core.constant.Labels
-import com.scxd.gig.app.core.constant.Perm
 import com.scxd.gig.app.core.util.TimeUtil
+import com.scxd.gig.app.core.util.snapshotDisplayName
 import com.scxd.gig.app.data.model.AttachmentDto
 import com.scxd.gig.app.data.model.AuditDto
 import com.scxd.gig.app.data.model.DebugDispatchDto
 import com.scxd.gig.app.data.model.DebugFeedbackDto
-import com.scxd.gig.app.data.model.DebugOrderDetailDto
 import com.scxd.gig.app.data.model.DebugPrepRecordDto
 import com.scxd.gig.app.data.model.DebugRoundDto
-import com.scxd.gig.app.data.model.UserVo
 import com.scxd.gig.app.data.repository.AttachmentRepository
 import com.scxd.gig.app.ui.common.AttachmentGroupSection
 import com.scxd.gig.app.ui.common.AttachmentViewerDialog
@@ -45,7 +44,7 @@ import com.scxd.gig.app.ui.common.LabeledValue
 import com.scxd.gig.app.ui.common.LoadingBlock
 import com.scxd.gig.app.ui.common.NoticeBanner
 import com.scxd.gig.app.ui.common.PendingPhotoCard
-import com.scxd.gig.app.ui.common.PhotoCaptureHost
+import com.scxd.gig.app.ui.common.rememberPhotoCaptureLauncher
 import com.scxd.gig.app.ui.common.ReasonDialog
 import com.scxd.gig.app.ui.common.SectionCard
 import com.scxd.gig.app.ui.common.SectionDivider
@@ -55,80 +54,18 @@ import com.scxd.gig.app.ui.common.SupplementDialog
 import com.scxd.gig.app.ui.common.Tone
 import com.scxd.gig.app.ui.common.groupAttachments
 
-private data class DebugActions(
-    val accept: Boolean = false,
-    val feedback: Boolean = false,
-    val submit: Boolean = false,
-    val claim: Boolean = false,
-    val inspect: Boolean = false,
-    val publish: Boolean = false,
-    val reissue: Boolean = false,
-    val voidOrder: Boolean = false,
-    val correction: Boolean = false,
-    val stationPhoto: Boolean = false,
-    val productPhoto: Boolean = false,
-    val feedbackPhoto: Boolean = false,
-    val evidencePhoto: Boolean = false,
-    val supplement: Boolean = false
-)
-
-/**
- * 可执行动作。
- *
- * 这里只做"按钮该不该出现"的判断，状态与版本是否真的允许仍然由服务端判定；
- * 端侧判断错了最多是多一个点了会报错的按钮，不会越权。
- */
-private fun computeActions(detail: DebugOrderDetailDto, user: UserVo?): DebugActions {
-    val order = detail.order ?: return DebugActions()
-    val status = order.status
-    val me = user?.userId
-    val roundNo = order.currentRoundNo
-    val currentRound = detail.rounds.firstOrNull { it.roundNo == roundNo }
-    val isAssignee = me != null && order.currentAssigneeId == me
-    val unhandledFeedback = detail.feedbacks.firstOrNull { it.handled == false }
-    val hasPerm = { code: Long -> user?.hasPermission(code) == true }
-    val canUpload = hasPerm(Perm.ATTACHMENT_UPLOAD)
-
-    return DebugActions(
-        accept = hasPerm(Perm.DEBUG_ACCEPT) && status == "WAIT_ACCEPT" &&
-            isAssignee && order.currentDispatchNo != null,
-        feedback = hasPerm(Perm.DEBUG_FEEDBACK) && status == "DEBUGGING" &&
-            isAssignee && roundNo != null && order.currentDispatchNo != null,
-        submit = hasPerm(Perm.DEBUG_SUBMIT) && status == "DEBUGGING" &&
-            isAssignee && roundNo != null && order.currentDispatchNo != null,
-        claim = hasPerm(Perm.DEBUG_CLAIM) && status == "WAIT_INSPECT" &&
-            roundNo != null && currentRound?.claimedBy == null,
-        inspect = hasPerm(Perm.DEBUG_INSPECT) && status == "WAIT_INSPECT" &&
-            roundNo != null && currentRound?.claimedBy != null && currentRound.claimedBy == me,
-        publish = hasPerm(Perm.DEBUG_PUBLISH) && status == "PENDING_PREP" &&
-            order.firstDispatchedAt == null,
-        reissue = hasPerm(Perm.DEBUG_REISSUE) && unhandledFeedback != null,
-        voidOrder = hasPerm(Perm.DEBUG_VOID) && status != "QUALIFIED" && status != "VOIDED",
-        correction = hasPerm(Perm.DEBUG_CORRECTION) && status == "QUALIFIED" &&
-            detail.rounds.any { !it.inspectionResult.isNullOrBlank() },
-        stationPhoto = canUpload && status == "DEBUGGING" && isAssignee,
-        productPhoto = canUpload && status == "DEBUGGING" && isAssignee,
-        feedbackPhoto = canUpload && status == "DEBUGGING" && isAssignee,
-        evidencePhoto = canUpload && status == "WAIT_INSPECT" && currentRound?.claimedBy == me,
-        supplement = canUpload && detail.attachments.isNotEmpty() && status != "VOIDED"
-    )
-}
-
 @Composable
 fun DebugDetailScreen(
     viewModel: DebugDetailViewModel,
     attachmentRepository: AttachmentRepository,
     navController: NavHostController,
+    sourceEntry: NavBackStackEntry,
     onBack: () -> Unit
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val detail = state.detail
     val order = detail?.order
 
-    var captureRequest by remember { mutableStateOf<CaptureRequest?>(null) }
-    var pendingStage by remember { mutableStateOf<String?>(null) }
-    var pendingOriginalNo by remember { mutableStateOf<String?>(null) }
-    var pendingReason by remember { mutableStateOf<String?>(null) }
     var permissionDenied by remember { mutableStateOf(false) }
 
     var showFeedback by remember { mutableStateOf(false) }
@@ -143,37 +80,26 @@ fun DebugDetailScreen(
 
     val machineCode = order?.machineCode
 
-    fun startCapture(stage: String, caption: String, needMachineWatermark: Boolean) {
-        pendingStage = stage
-        pendingOriginalNo = null
-        pendingReason = null
-        captureRequest = CaptureRequest(
-            caption = caption,
-            machineCode = if (needMachineWatermark) machineCode else null
-        )
-    }
-
-    PhotoCaptureHost(
+    val capture = rememberPhotoCaptureLauncher(
         navController = navController,
-        request = captureRequest,
-        onRequestConsumed = { captureRequest = null },
-        onCaptured = { path ->
-            val stage = pendingStage
-            pendingStage = null
-            if (stage != null) {
-                viewModel.uploadPhoto(
-                    path = path,
-                    stage = stage,
-                    machineCode = if (stage == STAGE_STATION) machineCode else null,
-                    relatedOriginalNo = pendingOriginalNo,
-                    supplementReason = pendingReason
-                )
-            }
-            pendingOriginalNo = null
-            pendingReason = null
-        },
+        sourceEntry = sourceEntry,
+        onCaptured = viewModel::uploadPhoto,
         onPermissionDenied = { permissionDenied = true }
     )
+
+    fun startCapture(stage: String, caption: String, needMachineWatermark: Boolean) {
+        val target = order ?: return
+        capture(
+            CaptureRequest(
+                caption = caption,
+                stage = stage,
+                machineCode = machineCode.takeIf { needMachineWatermark },
+                roundNo = target.currentRoundNo,
+                dispatchNo = target.currentDispatchNo,
+                ownerUserId = state.user?.userId
+            )
+        )
+    }
 
     Scaffold(
         topBar = {
@@ -205,7 +131,7 @@ fun DebugDetailScreen(
 
                 detail == null || order == null -> ErrorBlock("单据不存在或已被删除")
                 else -> {
-                    val actions = computeActions(detail, state.user)
+                    val actions = computeDebugActions(detail, state.user)
 
                     SectionCard(title = "单据") {
                         Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
@@ -225,7 +151,7 @@ fun DebugDetailScreen(
                         LabeledValue("产品", order.productModel)
                         LabeledValue("工序", order.processName)
                         LabeledValue("程序说明", order.programDescription)
-                        LabeledValue("当前处理人", order.assigneeSnapshot)
+                        LabeledValue("当前处理人", order.assigneeSnapshot.snapshotDisplayName())
                         LabeledValue("派发批次", order.currentDispatchNo?.toString())
                         LabeledValue("当前轮次", order.currentRoundNo?.toString())
                         LabeledValue("返工次数", order.reworkCount?.toString())
@@ -241,7 +167,7 @@ fun DebugDetailScreen(
                         }
                     }
 
-                    val missing = missingDebugPhotos(detail.attachments, order.currentRoundNo)
+                    val missing = missingDebugPhotos(detail)
                     if (actions.submit && missing.isNotEmpty()) {
                         NoticeBanner(
                             text = "本轮还缺：${missing.joinToString("、")}。只有服务端确认后的照片才计入。",
@@ -250,10 +176,11 @@ fun DebugDetailScreen(
                     }
 
                     SectionCard(title = "可执行操作") {
+                        val submitLabel = "提交送检"
                         val buttons = buildList {
                             if (actions.accept) add("接单" to { viewModel.accept() })
                             if (actions.feedback) add("现场反馈" to { showFeedback = true })
-                            if (actions.submit) add("提交送检" to { showSubmit = true })
+                            if (actions.submit) add(submitLabel to { showSubmit = true })
                             if (actions.claim) add("领取待检" to { viewModel.claim() })
                             if (actions.inspect) add("检验判定" to { showInspect = true })
                             if (actions.publish) {
@@ -278,7 +205,11 @@ fun DebugDetailScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         } else {
-                            ButtonGrid(buttons = buttons, enabled = !state.submitting)
+                            ButtonGrid(
+                                buttons = buttons,
+                                enabled = !state.submitting,
+                                disabledLabels = if (missing.isNotEmpty()) setOf(submitLabel) else emptySet()
+                            )
                         }
                     }
 
@@ -501,10 +432,20 @@ fun DebugDetailScreen(
             originals = detail.attachments.filter { it.stage != STAGE_SUPPLEMENT },
             onConfirm = { originalNo, reason ->
                 showSupplement = false
-                pendingOriginalNo = originalNo
-                pendingReason = reason
-                pendingStage = STAGE_SUPPLEMENT
-                captureRequest = CaptureRequest(caption = "补拍", machineCode = machineCode)
+                val target = order ?: return@SupplementDialog
+                capture(
+                    CaptureRequest(
+                        caption = "补拍",
+                        stage = STAGE_SUPPLEMENT,
+                        machineCode = machineCode,
+                        uploadMachineCode = null,
+                        roundNo = target.currentRoundNo,
+                        dispatchNo = target.currentDispatchNo,
+                        relatedOriginalNo = originalNo,
+                        supplementReason = reason,
+                        ownerUserId = state.user?.userId
+                    )
+                )
             },
             onDismiss = { showSupplement = false }
         )
@@ -540,11 +481,11 @@ private fun RoundBlock(round: DebugRoundDto) {
         }
         Spacer(Modifier.height(4.dp))
         LabeledValue("送检", TimeUtil.display(round.submittedAt))
-        LabeledValue("送检人", round.submittedSnapshot)
+        LabeledValue("送检人", round.submittedSnapshot.snapshotDisplayName())
         LabeledValue("领取", TimeUtil.display(round.claimedAt))
-        LabeledValue("领取人", round.claimedSnapshot)
+        LabeledValue("领取人", round.claimedSnapshot.snapshotDisplayName())
         LabeledValue("判定", TimeUtil.display(round.inspectedAt))
-        LabeledValue("判定人", round.inspectedSnapshot)
+        LabeledValue("判定人", round.inspectedSnapshot.snapshotDisplayName())
         LabeledValue("判定说明", round.inspectionRemark)
         if (!round.correctionReason.isNullOrBlank()) {
             LabeledValue("纠错原因", round.correctionReason)
@@ -575,8 +516,8 @@ private fun DispatchBlock(dispatch: DebugDispatchDto) {
             style = MaterialTheme.typography.titleSmall
         )
         Spacer(Modifier.height(4.dp))
-        LabeledValue("处理人", dispatch.assigneeSnapshot)
-        LabeledValue("派发人", dispatch.dispatchedSnapshot)
+        LabeledValue("处理人", dispatch.assigneeSnapshot.snapshotDisplayName())
+        LabeledValue("派发人", dispatch.dispatchedSnapshot.snapshotDisplayName())
         LabeledValue("派发时间", TimeUtil.display(dispatch.dispatchedAt))
         LabeledValue("接单时间", TimeUtil.display(dispatch.acceptedAt))
     }
@@ -602,7 +543,7 @@ private fun FeedbackBlock(feedback: DebugFeedbackDto) {
         Spacer(Modifier.height(4.dp))
         LabeledValue("缺项", feedback.items)
         LabeledValue("说明", feedback.description)
-        LabeledValue("反馈人", feedback.feedbackSnapshot)
+        LabeledValue("反馈人", feedback.feedbackSnapshot.snapshotDisplayName())
         LabeledValue("反馈时间", TimeUtil.display(feedback.feedbackAt))
         if (feedback.handled == true) {
             LabeledValue("处理说明", feedback.resolutionDescription)
@@ -622,7 +563,7 @@ private fun PrepRecordBlock(record: DebugPrepRecordDto) {
         Spacer(Modifier.height(4.dp))
         LabeledValue("准备项", record.items)
         LabeledValue("说明", record.description)
-        LabeledValue("确认人", record.confirmedSnapshot)
+        LabeledValue("确认人", record.confirmedSnapshot.snapshotDisplayName())
         LabeledValue("确认时间", TimeUtil.display(record.confirmedAt))
         LabeledValue("关联反馈", record.relatedFeedbackNo)
     }
@@ -636,7 +577,7 @@ private fun EventBlock(event: AuditDto) {
             style = MaterialTheme.typography.titleSmall
         )
         Spacer(Modifier.height(4.dp))
-        LabeledValue("操作人", event.operatorSnapshot)
+        LabeledValue("操作人", event.operatorSnapshot.snapshotDisplayName())
         LabeledValue("发生时间", TimeUtil.display(event.occurredAt))
         if (!event.previousState.isNullOrBlank() || !event.nextState.isNullOrBlank()) {
             LabeledValue(

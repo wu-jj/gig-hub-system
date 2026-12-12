@@ -82,6 +82,7 @@ public interface DebugRoundRepository extends JpaRepository<DebugRound, Long>, J
             predicates.add(builder.equal(order.get("workshopId"), workshopId));
         }
         if (null != command) {
+            DebugSnapshotFilter.add(predicates, builder, order, command.product(), command.process(), command.machine());
             if (null != command.productId()) {
                 predicates.add(builder.equal(order.get("productId"), command.productId()));
             }

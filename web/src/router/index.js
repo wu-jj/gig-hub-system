@@ -75,6 +75,12 @@ const routes = [
         meta: { title: '我的待办', perm: PERM.TODO_QUERY, icon: 'List' }
       },
       {
+        path: 'workflow',
+        name: 'WorkflowSchedule',
+        component: () => import('@/views/workflow/WorkflowSchedule.vue'),
+        meta: { title: '排班与汇报关系', perm: PERM.SHIFT_QUERY, icon: 'Calendar' }
+      },
+      {
         path: 'organization',
         name: 'Organization',
         component: () => import('@/views/organization/OrganizationView.vue'),

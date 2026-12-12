@@ -31,9 +31,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.scxd.gig.app.core.constant.Labels
 import com.scxd.gig.app.core.util.TimeUtil
+import com.scxd.gig.app.core.util.snapshotDisplayName
 import com.scxd.gig.app.data.model.RepairOrderDto
 import com.scxd.gig.app.ui.common.EmptyBlock
 import com.scxd.gig.app.ui.common.ErrorBlock
@@ -42,15 +45,19 @@ import com.scxd.gig.app.ui.common.GigTopBar
 import com.scxd.gig.app.ui.common.LoadMoreFooter
 import com.scxd.gig.app.ui.common.LoadingBlock
 import com.scxd.gig.app.ui.common.StatusChip
+import com.scxd.gig.app.ui.common.WorkerOrderListMode
 import com.scxd.gig.app.ui.common.StatusTone
 import com.scxd.gig.app.ui.common.Tone
 
 private val STATUS_OPTIONS: List<Pair<String?, String>> = listOf(
     null to "全部",
     "WAIT_ACCEPT" to "待接单",
+    "ACCEPTED" to "已接单",
+    "WAIT_COORDINATION" to "待协调",
+    "WAIT_HANDOVER" to "待交接",
     "REPAIRING" to "维修中",
     "PURCHASING" to "采购中",
-    "WAIT_CONFIRM" to "待确认",
+    "WAIT_CONFIRM" to "待验收",
     "REWORKING" to "返工中",
     "SUCCESS" to "维修成功",
     "VOIDED" to "已作废"
@@ -62,14 +69,20 @@ fun RepairListScreen(
     canCreate: Boolean,
     onBack: () -> Unit,
     onOpen: (String) -> Unit,
-    onCreate: () -> Unit
+    onCreate: () -> Unit,
+    title: String = "维修单",
+    mode: WorkerOrderListMode = WorkerOrderListMode.GENERAL,
+    bottomBar: @Composable () -> Unit = {}
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val list = state.list
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        if (mode == WorkerOrderListMode.INBOX && list.loaded) viewModel.refreshInbox() else viewModel.refresh()
+    }
 
     Scaffold(
         topBar = {
-            GigTopBar(title = "维修单", onBack = onBack, onRefresh = viewModel::refresh)
+            GigTopBar(title = title, onBack = onBack, onRefresh = viewModel::refresh)
         },
         floatingActionButton = {
             if (canCreate) {
@@ -77,7 +90,8 @@ fun RepairListScreen(
                     Icon(Icons.Default.Add, contentDescription = "新建报修")
                 }
             }
-        }
+        },
+        bottomBar = bottomBar
     ) { padding ->
         Column(
             modifier = Modifier
@@ -90,7 +104,7 @@ fun RepairListScreen(
                     .padding(horizontal = 14.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(STATUS_OPTIONS) { option ->
+                items(STATUS_OPTIONS.filter { mode.allowsStatus(it.first) }) { option ->
                     FilterChip(
                         selected = state.status == option.first,
                         onClick = { viewModel.onStatusChange(option.first) },
@@ -112,16 +126,18 @@ fun RepairListScreen(
                     placeholder = "单号、机台、故障",
                     modifier = Modifier.weight(1f)
                 )
-                Spacer(Modifier.width(10.dp))
-                Text(
-                    text = "只看我的",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Switch(
-                    checked = state.mineOnly,
-                    onCheckedChange = viewModel::onMineOnlyChange
-                )
+                if (mode == WorkerOrderListMode.GENERAL) {
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = "只看我的",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Switch(
+                        checked = state.mineOnly,
+                        onCheckedChange = viewModel::onMineOnlyChange
+                    )
+                }
             }
             Spacer(Modifier.height(8.dp))
 
@@ -137,7 +153,15 @@ fun RepairListScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(list.items, key = { it.repairNo.orEmpty() }) { order ->
-                        RepairOrderCard(order = order, onClick = { order.repairNo?.let(onOpen) })
+                        val helper = state.mineOnly && viewModel.currentUserId != null &&
+                            order.assigneeId != viewModel.currentUserId
+                        val participation = when {
+                            !helper -> null
+                            mode == WorkerOrderListMode.INBOX -> "协作待接单"
+                            mode == WorkerOrderListMode.ASSIGNED -> "协作中"
+                            else -> "协作"
+                        }
+                        RepairOrderCard(order, participation) { order.repairNo?.let(onOpen) }
                     }
                     item {
                         LoadMoreFooter(
@@ -155,7 +179,7 @@ fun RepairListScreen(
 }
 
 @Composable
-private fun RepairOrderCard(order: RepairOrderDto, onClick: () -> Unit) {
+private fun RepairOrderCard(order: RepairOrderDto, participation: String?, onClick: () -> Unit) {
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -171,6 +195,10 @@ private fun RepairOrderCard(order: RepairOrderDto, onClick: () -> Unit) {
                     style = MaterialTheme.typography.titleSmall,
                     modifier = Modifier.weight(1f)
                 )
+                if (participation != null) {
+                    StatusChip(text = participation, tone = StatusTone.of("ACCEPTED"))
+                    Spacer(Modifier.width(6.dp))
+                }
                 if (order.urgency == "URGENT") {
                     StatusChip(text = "紧急", tone = Tone.DANGER)
                     Spacer(Modifier.width(6.dp))
@@ -206,7 +234,7 @@ private fun RepairOrderCard(order: RepairOrderDto, onClick: () -> Unit) {
             Spacer(Modifier.height(6.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = "维修员 ${order.assigneeSnapshot ?: "未指派"}",
+                    text = "主修 ${order.assigneeSnapshot.snapshotDisplayName() ?: "未指派"}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f)

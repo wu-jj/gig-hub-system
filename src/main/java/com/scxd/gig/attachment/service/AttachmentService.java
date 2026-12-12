@@ -12,6 +12,7 @@ import com.scxd.gig.attachment.repository.AttachmentRepository;
 import com.scxd.gig.audit.command.AuditCommand;
 import com.scxd.gig.audit.enums.AuditBusinessType;
 import com.scxd.gig.audit.service.AuditService;
+import com.scxd.gig.exception.BusinessConflictException;
 import com.scxd.gig.exception.ServiceException;
 import com.scxd.gig.security.authorization.CurrentOperatorService;
 import com.scxd.gig.security.authorization.OperatorContext;
@@ -36,6 +37,7 @@ import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Optional;
 
 /**
@@ -90,7 +92,17 @@ public class AttachmentService {
         if (null != clientRecordId) {
             Optional<Attachment> existing = attachmentRepository.findByBizTypeAndClientRecordId(bizType, clientRecordId);
             if (existing.isPresent()) {
-                return AttachmentDTO.of(existing.get());
+                Attachment original = existing.get();
+                // 离线重试只能取回本人同一单据、轮次、阶段的既有结果，不能跨单复用客户端编号。
+                if (!operator.userId().equals(original.getUploaderId()) || !bizNo.equals(original.getBizNo())
+                        || stage != original.getStage() || !Objects.equals(command.roundNo(), original.getRoundNo())
+                        || !Objects.equals(command.dispatchNo(), original.getDispatchNo())
+                        || !Objects.equals(command.purchaseVersion(), original.getPurchaseVersion())
+                        || !Objects.equals(relatedOriginalNo, original.getRelatedOriginalNo())) {
+                    throw new BusinessConflictException("客户端照片编号已用于其他上传，请刷新后核对");
+                }
+                attachmentAccessService.requireReadable(operator, bizType, bizNo);
+                return AttachmentDTO.of(original);
             }
         }
         if (stage.isSupplement()) {
@@ -108,7 +120,7 @@ public class AttachmentService {
                 stage, machineCode, stored.objectKey(), stored.contentType(), stored.size(),
                 shotAt, relatedOriginalNo, supplementReason, clientRecordId,
                 sequenceService.nextOperationNo(), operator);
-        Attachment saved = save(attachment, bizType, clientRecordId);
+        Attachment saved = save(attachment, clientRecordId);
         recordAudit(saved, stage.isSupplement() ? "SUPPLEMENT" : "UPLOAD");
         handlers.forEach(handler -> handler.onConfirmed(saved, operator));
         return AttachmentDTO.of(saved);
@@ -123,7 +135,7 @@ public class AttachmentService {
         OperatorContext operator = currentOperatorService.current();
         AttachmentBizType type = AttachmentBizType.of(bizType);
         String normalizedBizNo = requireText(bizNo, "业务单号不能为空");
-        attachmentAccessService.requireScope(operator, type, normalizedBizNo);
+        attachmentAccessService.requireReadable(operator, type, normalizedBizNo);
         List<Attachment> attachments;
         if (null != roundNo) {
             attachments = attachmentRepository.findByBizTypeAndBizNoAndRoundNoOrderByUploadedAtAscIdAsc(
@@ -167,7 +179,7 @@ public class AttachmentService {
         OperatorContext operator = currentOperatorService.current();
         Attachment attachment = attachmentRepository.findByAttachmentNo(requireText(attachmentNo, "附件编号不能为空"))
                 .orElseThrow(() -> new ServiceException("附件不存在"));
-        attachmentAccessService.requireScope(operator, attachment.getBizType(), attachment.getBizNo());
+        attachmentAccessService.requireReadable(operator, attachment.getBizType(), attachment.getBizNo());
         return attachment;
     }
 
@@ -222,16 +234,15 @@ public class AttachmentService {
         }
     }
 
-    private Attachment save(Attachment attachment, AttachmentBizType bizType, String clientRecordId) {
+    private Attachment save(Attachment attachment, String clientRecordId) {
         try {
             return attachmentRepository.saveAndFlush(attachment);
         } catch (DataIntegrityViolationException e) {
             if (null == clientRecordId) {
                 throw e;
             }
-            log.warn("并发重复上传，按客户端记录号返回已确认附件，clientRecordId={}", clientRecordId);
-            return attachmentRepository.findByBizTypeAndClientRecordId(bizType, clientRecordId)
-                    .orElseThrow(() -> new ServiceException("附件保存冲突，请重试"));
+            // 写入失败的事务必须回滚。下一次同编号重试再走上面的身份校验，避免重复记账。
+            throw new BusinessConflictException("附件保存冲突，请使用原照片重试");
         }
     }
 

@@ -24,6 +24,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
 import com.scxd.gig.app.core.constant.Labels
 import com.scxd.gig.app.core.constant.Perm
@@ -45,7 +46,7 @@ import com.scxd.gig.app.ui.common.LabeledValue
 import com.scxd.gig.app.ui.common.LoadingBlock
 import com.scxd.gig.app.ui.common.NoticeBanner
 import com.scxd.gig.app.ui.common.PendingPhotoCard
-import com.scxd.gig.app.ui.common.PhotoCaptureHost
+import com.scxd.gig.app.ui.common.rememberPhotoCaptureLauncher
 import com.scxd.gig.app.ui.common.ReasonDialog
 import com.scxd.gig.app.ui.common.SectionCard
 import com.scxd.gig.app.ui.common.SectionDivider
@@ -74,6 +75,7 @@ private fun computeActions(detail: PurchaseOrderDetailDto, user: UserVo?): Purch
     val order = detail.order ?: return PurchaseActions()
     val status = order.status
     val me = user?.userId
+    val isReceiver = me != null && (order.currentReceiverId ?: order.requesterId) == me
     val isRequester = me != null && order.requesterId == me
     val hasPerm = { code: Long -> user?.hasPermission(code) == true }
     val canUpload = hasPerm(Perm.ATTACHMENT_UPLOAD)
@@ -84,7 +86,7 @@ private fun computeActions(detail: PurchaseOrderDetailDto, user: UserVo?): Purch
         procure = hasPerm(Perm.PURCHASE_PROCURE) && status == "APPROVED",
         // 到货动作要求先有到货凭证，这里没有凭证就不给按钮，避免用户白跑一次。
         arrive = hasPerm(Perm.PURCHASE_ARRIVE) && status == "PROCURING" && hasArrivedPhoto,
-        receive = hasPerm(Perm.PURCHASE_RECEIVE) && status == "ARRIVED" && isRequester,
+        receive = hasPerm(Perm.PURCHASE_RECEIVE) && status == "ARRIVED" && isReceiver,
         resubmit = hasPerm(Perm.PURCHASE_APPLY) && status == "REJECTED" && isRequester,
         evidencePhoto = canUpload && status == "PENDING_APPROVAL" && isRequester,
         arrivedPhoto = canUpload && status == "PROCURING" && hasPerm(Perm.PURCHASE_ARRIVE)
@@ -96,6 +98,7 @@ fun PurchaseDetailScreen(
     viewModel: PurchaseDetailViewModel,
     attachmentRepository: AttachmentRepository,
     navController: NavHostController,
+    sourceEntry: NavBackStackEntry,
     onBack: () -> Unit,
     onOpenVersion: (String) -> Unit,
     onResubmit: (String, Int, String) -> Unit
@@ -104,8 +107,6 @@ fun PurchaseDetailScreen(
     val detail = state.detail
     val order = detail?.order
 
-    var captureRequest by remember { mutableStateOf<CaptureRequest?>(null) }
-    var pendingStage by remember { mutableStateOf<String?>(null) }
     var permissionDenied by remember { mutableStateOf(false) }
 
     var showApprove by remember { mutableStateOf(false) }
@@ -114,23 +115,25 @@ fun PurchaseDetailScreen(
     var showReceive by remember { mutableStateOf(false) }
     var viewing by remember { mutableStateOf<AttachmentDto?>(null) }
 
-    fun startCapture(stage: String, caption: String) {
-        pendingStage = stage
-        // 采购照片不带编号水印：服务端对 PURCHASE_EVIDENCE 与 ARRIVED 都不要求 machineCode。
-        captureRequest = CaptureRequest(caption = caption, machineCode = null)
-    }
-
-    PhotoCaptureHost(
+    val capture = rememberPhotoCaptureLauncher(
         navController = navController,
-        request = captureRequest,
-        onRequestConsumed = { captureRequest = null },
-        onCaptured = { path ->
-            val stage = pendingStage
-            pendingStage = null
-            if (stage != null) viewModel.uploadPhoto(path, stage)
-        },
+        sourceEntry = sourceEntry,
+        onCaptured = viewModel::uploadPhoto,
         onPermissionDenied = { permissionDenied = true }
     )
+
+    fun startCapture(stage: String, caption: String) {
+        // 采购照片绑定拍摄时的采购版本。
+        val target = order ?: return
+        capture(
+            CaptureRequest(
+                caption = caption,
+                stage = stage,
+                purchaseVersion = target.version,
+                ownerUserId = state.user?.userId
+            )
+        )
+    }
 
     Scaffold(
         topBar = {

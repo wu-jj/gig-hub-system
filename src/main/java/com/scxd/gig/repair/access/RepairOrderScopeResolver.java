@@ -5,6 +5,7 @@ import com.scxd.gig.attachment.enums.AttachmentBizType;
 import com.scxd.gig.exception.ServiceException;
 import com.scxd.gig.repair.entity.RepairOrder;
 import com.scxd.gig.repair.repository.RepairOrderRepository;
+import com.scxd.gig.security.authorization.OperatorContext;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
@@ -20,6 +21,15 @@ import org.springframework.util.StringUtils;
 public class RepairOrderScopeResolver implements BizOrderScopeResolver {
 
     private final RepairOrderRepository repairOrderRepository;
+    private final RepairWorkflowAccess workflowAccess;
+
+    /** 协作与审批权限只对当前单有效，人员退出或调离后，附件直达链接也重新鉴权。 */
+    @Override
+    @Transactional(readOnly = true)
+    public boolean readable(OperatorContext operator, AttachmentBizType type, String bizNo) {
+        return StringUtils.hasText(bizNo) && repairOrderRepository.exists(workflowAccess.readable(operator)
+                .and((root, query, builder) -> builder.equal(root.get("repairNo"), bizNo.trim())));
+    }
 
     @Override
     public boolean supports(AttachmentBizType bizType) {

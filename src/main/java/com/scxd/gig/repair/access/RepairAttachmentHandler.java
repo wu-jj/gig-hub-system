@@ -5,6 +5,7 @@ import com.scxd.gig.attachment.command.AttachmentUploadCommand;
 import com.scxd.gig.attachment.entity.Attachment;
 import com.scxd.gig.attachment.enums.AttachmentBizType;
 import com.scxd.gig.attachment.enums.AttachmentStage;
+import com.scxd.gig.attachment.repository.AttachmentRepository;
 import com.scxd.gig.audit.command.AuditCommand;
 import com.scxd.gig.audit.entity.BizEvent;
 import com.scxd.gig.audit.enums.AuditBusinessType;
@@ -18,6 +19,7 @@ import com.scxd.gig.repair.enums.RepairOrderStatus;
 import com.scxd.gig.repair.repository.RepairOrderRepository;
 import com.scxd.gig.repair.repository.RepairRoundRepository;
 import com.scxd.gig.repair.repository.RepairWaitRecordRepository;
+import com.scxd.gig.security.authorization.BizRole;
 import com.scxd.gig.security.authorization.OperatorContext;
 import com.scxd.gig.util.JsonUtil;
 import com.scxd.gig.util.TimeUtil;
@@ -48,34 +50,82 @@ public class RepairAttachmentHandler implements AttachmentBizHandler {
 
     private final AuditService auditService;
 
+    private final AttachmentRepository attachmentRepository;
+
+    private final RepairWorkflowAccess workflowAccess;
+
     @Override
     public boolean supports(AttachmentBizType bizType, AttachmentStage stage) {
-        return AttachmentBizType.REPAIR == bizType
-                && (AttachmentStage.ARRIVAL == stage || AttachmentStage.COMPLETION == stage);
+        // 接管维修单的所有阶段，非维修照片必须显式拒绝，不能绕过业务校验。
+        return AttachmentBizType.REPAIR == bizType;
     }
 
     @Override
     public void validate(AttachmentUploadCommand command, OperatorContext operator) {
         RepairOrder order = requireOrder(command.bizNo());
-        if (!Objects.equals(order.getAssigneeId(), operator.userId())) {
-            throw new ForbiddenException("只有被派维修员可以上传本单到岗照或完工照");
-        }
-        if (null == command.roundNo()) {
-            throw new ServiceException("维修到岗照与完工照必须指定所属轮次");
+        if (order.getStatus().isTerminal()) {
+            throw new BusinessConflictException("已结单或作废的维修单不能追加照片");
         }
         if (!Objects.equals(order.getCurrentRoundNo(), command.roundNo())) {
-            throw new BusinessConflictException("维修轮次已变更，旧轮次照片不能补传，请刷新后重试");
+            throw new BusinessConflictException("请指定当前维修轮次，旧轮次照片不能补传");
+        }
+        if (!operator.permissionCodes().contains(100401L) || operator.isAdmin()
+                || !Objects.equals(operator.workshopId(), order.getWorkshopId())) {
+            throw new ForbiddenException("当前账号无权上传该维修单的照片");
         }
         RepairRound round = requireRound(order.getRepairNo(), command.roundNo());
-
-        if (AttachmentStage.ARRIVAL == AttachmentStage.of(command.stage())) {
-            if (RepairOrderStatus.REPAIRING != order.getStatus() && RepairOrderStatus.REWORKING != order.getStatus()) {
-                throw new BusinessConflictException("当前状态不允许上传到岗照");
+        AttachmentStage stage = AttachmentStage.of(command.stage());
+        if (stage.isSupplement()) {
+            stage = originalStage(command, operator, order);
+        }
+        switch (stage) {
+            case FAULT -> {
+                if (!operator.has(BizRole.WORKSHOP_DIRECTOR) || !operator.permissionCodes().contains(100201L)) {
+                    throw new ForbiddenException("仅本车间具有报修派工权限的主任可以提交故障照");
+                }
             }
-            return;
+            case CONFIRM -> {
+                if (order.getStatus() != RepairOrderStatus.WAIT_CONFIRM || round.isConfirmed()) {
+                    throw new BusinessConflictException("仅待验收的当前轮次可以上传确认照");
+                }
+                workflowAccess.requireManager(operator, order, 100204L);
+            }
+            case ARRIVAL, COMPLETION -> validateWorkerPhoto(command, operator, order, round, stage);
+            default -> throw new ServiceException("该照片阶段不适用于维修单");
+        }
+    }
+
+    /** 补拍只追加本人本轮的原图。关联字段和阶段由服务端原记录确定，不接受补拍链。 */
+    private AttachmentStage originalStage(AttachmentUploadCommand command, OperatorContext operator, RepairOrder order) {
+        if (!StringUtils.hasText(command.relatedOriginalNo()) || !StringUtils.hasText(command.supplementReason())) {
+            throw new ServiceException("补拍必须关联原照并填写原因");
+        }
+        Attachment original = attachmentRepository.findByAttachmentNo(command.relatedOriginalNo().trim())
+                .filter(item -> item.getBizType() == AttachmentBizType.REPAIR)
+                .filter(item -> order.getRepairNo().equals(item.getBizNo()))
+                .filter(item -> order.getCurrentRoundNo().equals(item.getRoundNo()))
+                .filter(item -> operator.userId().equals(item.getUploaderId()))
+                .filter(item -> item.getStage() != AttachmentStage.SUPPLEMENT)
+                .orElseThrow(() -> new ForbiddenException("只能补拍本人在本工单当前轮次提交的原照"));
+        return original.getStage();
+    }
+
+    /** 到岗照和完工照均在手动开工后由当前主修使用 App 拍摄，旧主修与协作人只读。 */
+    private void validateWorkerPhoto(AttachmentUploadCommand command, OperatorContext operator, RepairOrder order,
+                                     RepairRound round, AttachmentStage stage) {
+        if (!operator.has(BizRole.REPAIRER) || !"APP".equals(operator.clientType())
+                || !Objects.equals(order.getAssigneeId(), operator.userId())) {
+            throw new ForbiddenException("仅当前主修可以使用 App 上传到岗照或完工照");
         }
         if (RepairOrderStatus.REPAIRING != order.getStatus()) {
-            throw new BusinessConflictException("当前状态不允许上传完工照，采购中需先结束待料或说明原因恢复维修");
+            throw new BusinessConflictException("请先开工或恢复维修，再上传到岗照和完工照");
+        }
+        if (stage == AttachmentStage.ARRIVAL) {
+            if (!StringUtils.hasText(command.machineCode())
+                    || !Objects.equals(order.getMachineCode(), command.machineCode().trim())) {
+                throw new ServiceException("到岗照的机台或工位水印与工单不一致");
+            }
+            return;
         }
         if (!round.isArrived()) {
             throw new ServiceException("本轮尚未到岗，不能上传完工照");
@@ -88,6 +138,10 @@ public class RepairAttachmentHandler implements AttachmentBizHandler {
 
     @Override
     public void onConfirmed(Attachment attachment, OperatorContext operator) {
+        // 故障照、验收照和补拍都有独立的附件流水，不触发首次到岗或完工计时。
+        if (attachment.getStage() != AttachmentStage.ARRIVAL && attachment.getStage() != AttachmentStage.COMPLETION) {
+            return;
+        }
         RepairOrder order = requireOrder(attachment.getBizNo());
         RepairRound round = requireRound(order.getRepairNo(), attachment.getRoundNo());
         LocalDateTime now = TimeUtil.now();
@@ -99,11 +153,7 @@ public class RepairAttachmentHandler implements AttachmentBizHandler {
             }
             round.markArrived(now);
             repairRoundRepository.save(round);
-            if (RepairOrderStatus.REWORKING == order.getStatus()) {
-                order.resumeRepairing();
-                order.touch(operator.userId(), now);
-                repairOrderRepository.save(order);
-            }
+            // 到岗照只证明到场，任何轮次都必须另行点击开工或由领导核实代记。
             recordEvent(order, attachment, previousState, now);
             return;
         }
@@ -138,7 +188,7 @@ public class RepairAttachmentHandler implements AttachmentBizHandler {
         if (!StringUtils.hasText(repairNo)) {
             throw new ServiceException("业务单号不能为空");
         }
-        return repairOrderRepository.findByRepairNo(repairNo.trim())
+        return repairOrderRepository.lockByRepairNo(repairNo.trim())
                 .orElseThrow(() -> new ServiceException("维修单不存在"));
     }
 

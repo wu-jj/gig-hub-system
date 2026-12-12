@@ -52,3 +52,29 @@ fun <T> PagedState<T>.failed(message: String, requestedPage: Int): PagedState<T>
 fun <T> PagedState<T>.refreshing(): PagedState<T> = copy(loading = true, error = null, loadMoreError = null)
 
 fun <T> PagedState<T>.loadingMore(): PagedState<T> = copy(loadingMore = true, loadMoreError = null)
+
+/**
+ * 前台刷新只重读已经展开的页，一次替换，避免清空列表导致滚动位置跳到顶部。
+ * 首次查询、改变筛选和继续翻页仍使用原页长。服务端返回的总页数按请求页长计算，
+ * 刷新多页后要还原成正常页长下的页号，防止下次加载更多跳页或重复。
+ */
+internal suspend fun <T> PagedState<T>.requestPage(
+    page: Int,
+    size: Int,
+    preservePages: Boolean,
+    query: suspend (Int, Int) -> Result<PageResult<T>>
+): Result<PageResult<T>> {
+    if (!preservePages || page != 1 || this.page <= 1) return query(page, size)
+    val pages = this.page
+    return query(1, pages * size).map { result ->
+        val total = ((result.totalElements + size - 1) / size).toInt()
+        val loadedPages = minOf(pages, total).coerceAtLeast(1)
+        result.copy(
+            number = loadedPages - 1,
+            size = size,
+            totalPages = total,
+            first = loadedPages == 1,
+            last = loadedPages >= total
+        )
+    }
+}

@@ -43,6 +43,17 @@ public enum TodoType {
      */
     REPAIR_CONFIRM,
 
+    /** 维修异常待核实。 */
+    REPAIR_COORDINATE,
+    /** 交接待处理。 */
+    REPAIR_HANDOVER,
+    /** 现场协助待处理。 */
+    REPAIR_ASSIST,
+    /** 下级超时，待上级接管。 */
+    REPAIR_ESCALATE,
+    /** 跨车间增援待审批。 */
+    REPAIR_HELPER_APPROVAL,
+
     /**
      * 采购审批待办
      */

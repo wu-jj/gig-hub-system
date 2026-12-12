@@ -5,10 +5,12 @@ import com.scxd.gig.security.authentication.user.command.query.QueryUserCommand;
 import com.scxd.gig.security.authentication.user.domain.UserInfo;
 import com.scxd.gig.util.SpecificationUtil;
 import jakarta.persistence.criteria.Predicate;
+import jakarta.persistence.LockModeType;
 
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -25,6 +27,11 @@ import java.util.Optional;
  */
 @Repository
 public interface UserRepository extends JpaRepository<UserInfo, Long>, JpaSpecificationExecutor<UserInfo> {
+
+    /** 读取待邀请人员的最新组织归属，并与账号维护串行，避免调岗时漏撤旧邀请。 */
+    @Lock(LockModeType.PESSIMISTIC_READ)
+    @Query("select u from UserInfo u where u.id = :id")
+    Optional<UserInfo> lockForAssignment(Long id);
 
 
 

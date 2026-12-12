@@ -159,7 +159,11 @@ data class DebugQueryBody(
     val dispatchedFrom: String? = null,
     val dispatchedTo: String? = null,
     val createdFrom: String? = null,
-    val createdTo: String? = null
+    val createdTo: String? = null,
+    val excludeWaitAccept: Boolean? = null,
+    val product: String? = null,
+    val process: String? = null,
+    val machine: String? = null
 )
 
 /** 待检池筛选条件。claimState 取 UNCLAIMED / MINE / ALL。 */
@@ -171,7 +175,10 @@ data class InspectionPoolBody(
     val machineId: Long? = null,
     val claimState: String? = null,
     val submittedFrom: String? = null,
-    val submittedTo: String? = null
+    val submittedTo: String? = null,
+    val product: String? = null,
+    val process: String? = null,
+    val machine: String? = null
 )
 
 // ---------------------------------------------------------------------------
@@ -194,10 +201,12 @@ data class RepairCreateRequest(
     val expectedAt: String? = null,
     val remark: String? = null,
     val assignType: String,
-    val assigneeId: Long? = null
+    val assigneeId: Long? = null,
+    val scheduleId: Long? = null,
+    val relatedRepairNo: String? = null
 )
 
-/** 维修接单。只记录接受时间，到岗时间由到岗照触发。 */
+/** 确认接单同时记录本人收到和承接，开工单独登记。 */
 @Serializable
 data class RepairAcceptRequest(
     val requestId: String,
@@ -232,7 +241,8 @@ data class RepairVoidRequest(
     val requestId: String,
     val repairNo: String,
     val businessVersion: Int,
-    val reason: String
+    val reason: String,
+    val relatedRepairNo: String? = null
 )
 
 /** 待料恢复维修。仍有未领物料时必须说明原因。 */
@@ -263,7 +273,9 @@ data class RepairQueryBody(
     val urgency: String? = null,
     val keyword: String? = null,
     val dispatchedFrom: String? = null,
-    val dispatchedTo: String? = null
+    val dispatchedTo: String? = null,
+    val excludeWaitAccept: Boolean? = null,
+    val personalScope: String? = null
 )
 
 // ---------------------------------------------------------------------------

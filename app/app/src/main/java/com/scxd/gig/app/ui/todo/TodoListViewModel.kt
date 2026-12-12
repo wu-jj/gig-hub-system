@@ -9,11 +9,14 @@ import com.scxd.gig.app.ui.common.PagedState
 import com.scxd.gig.app.ui.common.failed
 import com.scxd.gig.app.ui.common.loadingMore
 import com.scxd.gig.app.ui.common.refreshing
+import com.scxd.gig.app.ui.common.requestPage
 import com.scxd.gig.app.ui.common.withPage
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 /**
@@ -35,9 +38,7 @@ class TodoListViewModel(
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state.asStateFlow()
 
-    init {
-        load(1)
-    }
+    private var loadJob: Job? = null
 
     fun onStatusChange(status: String?) {
         _state.update { it.copy(status = status) }
@@ -49,33 +50,36 @@ class TodoListViewModel(
         load(1)
     }
 
-    fun refresh() = load(1)
+    fun refresh() = load(1, preservePages = true)
 
     fun loadMore() {
         val list = _state.value.list
-        if (!list.hasMore || list.loadingMore) return
+        if (!list.hasMore || list.loading || list.loadingMore) return
         load(list.page + 1)
     }
 
-    private fun load(page: Int) {
+    private fun load(page: Int, preservePages: Boolean = false) {
         val current = _state.value
         if (page > 1 && current.list.loadingMore) return
 
-        viewModelScope.launch {
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
             _state.update {
                 it.copy(list = if (page <= 1) it.list.refreshing() else it.list.loadingMore())
             }
 
             val body = TodoQueryBody(status = current.status, type = current.type)
-            repository.todos(body, page, PAGE_SIZE)
-                .onSuccess { result ->
-                    _state.update { it.copy(list = it.list.withPage(result, page)) }
+            val response = current.list.requestPage(page, PAGE_SIZE, preservePages) { number, size ->
+                repository.todos(body, number, size)
+            }
+            ensureActive()
+            response.onSuccess { result ->
+                _state.update { it.copy(list = it.list.withPage(result, page)) }
+            }.onFailure { error ->
+                _state.update {
+                    it.copy(list = it.list.failed(error.message ?: "加载失败", page))
                 }
-                .onFailure { error ->
-                    _state.update {
-                        it.copy(list = it.list.failed(error.message ?: "加载失败", page))
-                    }
-                }
+            }
         }
     }
 

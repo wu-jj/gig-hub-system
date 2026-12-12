@@ -83,7 +83,17 @@ public record RepairOrderDTO(
         @Schema(description = "分组口径：DISPATCHED 报修派工日期")
         String groupBy,
         @Schema(description = "创建时间")
-        LocalDateTime createdTime
+        LocalDateTime createdTime,
+        @Schema(description = "主修派工批次标识")
+        Long currentAssignmentId,
+        @Schema(description = "当前经办领导")
+        Long currentHandlerId,
+        @Schema(description = "状态变化时间")
+        LocalDateTime statusChangedAt,
+        @Schema(description = "本阶段升级层级")
+        Integer escalationLevel,
+        @Schema(description = "关联的原单号")
+        String relatedRepairNo
 ) {
 
     public static RepairOrderDTO of(RepairOrder order) {
@@ -123,7 +133,12 @@ public record RepairOrderDTO(
                 order.getBusinessVersion(),
                 order.getDispatchedAt().toLocalDate(),
                 "DISPATCHED",
-                order.getCreatedTime()
+                order.getCreatedTime(),
+                order.getCurrentAssignmentId(),
+                order.getCurrentHandlerId(),
+                order.getStatusChangedAt(),
+                order.getEscalationLevel(),
+                order.getRelatedRepairNo()
         );
     }
 }

@@ -74,6 +74,9 @@ public class PurchaseOrder {
     @Column(nullable = false)
     private Long requesterId;
 
+    /** 领用责任可随维修改派转移，申请人和申请快照仍为原值。 */
+    private Long currentReceiverId;
+
     @Column(length = 200)
     private String requesterSnapshot;
 
@@ -167,6 +170,7 @@ public class PurchaseOrder {
         order.workshopId = workshopId;
         order.status = PurchaseOrderStatus.PENDING_APPROVAL;
         order.requesterId = requesterId;
+        order.currentReceiverId = requesterId;
         order.requesterSnapshot = requesterSnapshot;
         order.submittedAt = submittedAt;
         order.createdBy = requesterId;
@@ -233,6 +237,12 @@ public class PurchaseOrder {
      */
     public boolean isLatestOf(Integer latestVersion) {
         return null != latestVersion && latestVersion.equals(this.version);
+    }
+
+    /** 交接未指定下一人时先暂停领用；重新派工后再恢复。 */
+    public void transferReceiver(Long receiverId, Long operatorId, LocalDateTime time) {
+        this.currentReceiverId = receiverId;
+        touch(operatorId, time);
     }
 
     public void touch(Long operatorId, LocalDateTime time) {

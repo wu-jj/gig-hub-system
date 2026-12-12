@@ -18,6 +18,7 @@ import com.scxd.gig.app.data.model.UserVo
 import com.scxd.gig.app.data.repository.AttachmentRepository
 import com.scxd.gig.app.data.repository.PurchaseRepository
 import com.scxd.gig.app.data.repository.RepairRepository
+import com.scxd.gig.app.ui.common.CaptureRequest
 import com.scxd.gig.app.ui.common.Tone
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -55,6 +56,7 @@ class PurchaseDetailViewModel(
         val order: PurchaseOrderDto? get() = detail?.order
     }
 
+    private val orderBaseUrl = sessionStore.baseUrl
     private val _state = MutableStateFlow(UiState(user = sessionStore.user))
     val state: StateFlow<UiState> = _state.asStateFlow()
 
@@ -95,8 +97,7 @@ class PurchaseDetailViewModel(
     // ------------------------------------------------------------------
 
     /** 申请佐证与到货凭证都绑定当前采购版本，版本变了必须刷新后重拍。 */
-    fun uploadPhoto(path: String, stage: String) {
-        val order = _state.value.order ?: return
+    fun uploadPhoto(path: String, capture: CaptureRequest) {
         if (_state.value.uploading) return
 
         viewModelScope.launch {
@@ -104,10 +105,12 @@ class PurchaseDetailViewModel(
             val draft = AttachmentRepository.PhotoDraft(
                 bizType = BIZ_TYPE,
                 bizNo = purchaseNo,
-                stage = stage,
-                purchaseVersion = order.version,
+                stage = capture.stage,
+                purchaseVersion = capture.purchaseVersion,
                 shotAt = TimeUtil.nowIso(),
-                file = File(path)
+                file = File(path),
+                ownerUserId = capture.ownerUserId,
+                baseUrl = orderBaseUrl
             )
             val outcome = attachmentRepository.submit(draft)
             val confirmed = outcome is AttachmentRepository.SubmitOutcome.Confirmed

@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.scxd.gig.app.core.constant.Labels
 import com.scxd.gig.app.core.util.TimeUtil
+import com.scxd.gig.app.core.util.snapshotDisplayName
 import com.scxd.gig.app.data.local.PendingPhotoEntity
 import com.scxd.gig.app.data.model.AttachmentDto
 import com.scxd.gig.app.data.repository.AttachmentRepository
@@ -149,7 +150,7 @@ fun AttachmentViewerDialog(
                 Spacer(Modifier.height(10.dp))
                 LabeledValue("拍摄时间", TimeUtil.display(attachment.shotAt))
                 LabeledValue("上传时间", TimeUtil.display(attachment.uploadedAt))
-                LabeledValue("上传人", attachment.uploaderSnapshot)
+                LabeledValue("上传人", attachment.uploaderSnapshot.snapshotDisplayName())
                 LabeledValue("机台", attachment.machineCode)
                 LabeledValue("附件编号", attachment.attachmentNo)
                 if (!attachment.supplementReason.isNullOrBlank()) {
@@ -233,7 +234,7 @@ fun PendingPhotoCard(
     }
 
     LaunchedEffect(record.clientRecordId, record.filePath) {
-        bitmap = repository.loadLocalBitmap(record.filePath, 480)
+        bitmap = repository.loadLocalBitmap(record, 480)
     }
 
     val rejected = record.syncStatus == PendingPhotoEntity.STATUS_REJECTED

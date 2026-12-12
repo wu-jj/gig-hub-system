@@ -5,7 +5,9 @@ import com.scxd.gig.idempotency.IdempotentResult;
 import com.scxd.gig.idempotency.entity.BizRequest;
 import com.scxd.gig.idempotency.repository.BizRequestRepository;
 import com.scxd.gig.security.authorization.CurrentOperatorService;
+import com.scxd.gig.security.authorization.OperatorContext;
 import com.scxd.gig.util.JsonUtil;
+import com.scxd.gig.util.TimeUtil;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -13,6 +15,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
+import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Supplier;
 
@@ -65,6 +68,27 @@ public class IdempotencyService {
                     .map(recordInDb -> readResult(recordInDb, resultType))
                     .orElse(result);
         }
+        return result;
+    }
+
+    /**
+     * 在同一事务内先占用作用域内的请求键，再执行业务。并发重试等首个事务完成后读取原结果，
+     * 首次执行失败时预约与业务一起回滚，等待者可重新执行。
+     */
+    @Transactional
+    public <T extends IdempotentResult> T executeReserved(String requestKey, String action, OperatorContext operator,
+                                                           Class<T> resultType, Supplier<T> supplier) {
+        bizRequestRepository.reserve(requestKey, action, operator.userId(), TimeUtil.now());
+        BizRequest record = bizRequestRepository.findReserved(requestKey, action)
+                .orElseThrow(() -> new ServiceException("提交登记失败，请稍后重试"));
+        if (!Objects.equals(record.getOperatorId(), operator.userId())) {
+            throw new ServiceException("请求标识已被使用，请重新发起提交");
+        }
+        if (StringUtils.hasText(record.getResultJson())) {
+            return readResult(record, resultType);
+        }
+        T result = supplier.get();
+        record.complete(result);
         return result;
     }
 

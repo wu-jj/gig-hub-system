@@ -243,6 +243,16 @@ fun RepairCreateScreen(
                                     showCandidates = true
                                 }
                             )
+                            val workshopId = viewModel.scheduleWorkshopId
+                            if (workshopId != null && selectedCandidate?.id != null) {
+                                RepairShiftField(
+                                    workshopId = workshopId,
+                                    employeeId = selectedCandidate.id,
+                                    selected = state.schedule,
+                                    load = viewModel::shifts,
+                                    onSelect = viewModel::onScheduleChange
+                                )
+                            }
                         } else {
                             Text(
                                 text = "由服务端在本车间启用中的维修员里抽取，不需要选择人员。",
@@ -251,6 +261,12 @@ fun RepairCreateScreen(
                             )
                         }
                         Spacer(Modifier.height(8.dp))
+                        FormTextField(
+                            label = "关联维修单号（故障复发时填写）",
+                            value = state.relatedRepairNo,
+                            onValueChange = viewModel::onRelatedRepairChange,
+                            maxLength = 32
+                        )
                         DateTimeField(
                             label = "期望修复时间",
                             value = state.expectedAt,

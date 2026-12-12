@@ -9,6 +9,7 @@ import com.scxd.gig.app.data.model.FaultTypeDto
 import com.scxd.gig.app.data.model.FixtureAssetDto
 import com.scxd.gig.app.data.model.MachineDto
 import com.scxd.gig.app.data.model.RepairCreateRequest
+import com.scxd.gig.app.data.model.RepairShiftDto
 import com.scxd.gig.app.data.model.UserAccountDto
 import com.scxd.gig.app.data.repository.CatalogRepository
 import com.scxd.gig.app.data.repository.RepairRepository
@@ -51,6 +52,8 @@ class RepairCreateViewModel(
         val remark: String = "",
         val assignType: String = "RANDOM",
         val assigneeId: Long? = null,
+        val schedule: RepairShiftDto? = null,
+        val relatedRepairNo: String = "",
         val submitting: Boolean = false,
         val message: String? = null,
         val messageTone: Tone = Tone.INFO,
@@ -181,10 +184,19 @@ class RepairCreateViewModel(
     fun onRemarkChange(value: String) = _state.update { it.copy(remark = value) }
 
     fun onAssignTypeChange(assignType: String) = _state.update {
-        it.copy(assignType = assignType, assigneeId = null)
+        it.copy(assignType = assignType, assigneeId = null, schedule = null)
     }
 
-    fun onAssigneeChange(id: Long?) = _state.update { it.copy(assigneeId = id) }
+    fun onAssigneeChange(id: Long?) = _state.update { it.copy(assigneeId = id, schedule = null) }
+
+    val scheduleWorkshopId = sessionStore.user?.takeIf { it.hasPermission(Perm.WORKFLOW_SCHEDULE_QUERY) }?.workshopId
+
+    suspend fun shifts(workshopId: Long, employeeId: Long) =
+        repairRepository.dispatchShifts(workshopId, employeeId)
+
+    fun onScheduleChange(schedule: RepairShiftDto?) = _state.update { it.copy(schedule = schedule) }
+
+    fun onRelatedRepairChange(value: String) = _state.update { it.copy(relatedRepairNo = value) }
 
     fun submit() {
         val current = _state.value
@@ -208,7 +220,9 @@ class RepairCreateViewModel(
                 expectedAt = current.expectedAt,
                 remark = current.remark.trim().takeIf { it.isNotEmpty() },
                 assignType = current.assignType,
-                assigneeId = if (current.assignType == "DESIGNATED") current.assigneeId else null
+                assigneeId = if (current.assignType == "DESIGNATED") current.assigneeId else null,
+                scheduleId = current.schedule?.id,
+                relatedRepairNo = current.relatedRepairNo.trim().ifEmpty { null }
             )
 
             repairRepository.create(request).fold(
@@ -253,6 +267,8 @@ class RepairCreateViewModel(
                 remark = "",
                 assignType = "RANDOM",
                 assigneeId = null,
+                schedule = null,
+                relatedRepairNo = "",
                 message = null,
                 createdRepairNo = null
             )

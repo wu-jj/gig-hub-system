@@ -48,6 +48,19 @@ public enum MessageType {
      */
     REPAIR_CONFIRM_RESULT,
 
+    /** 主任核实接单异常、现场问题。 */
+    REPAIR_COORDINATE,
+    /** 下班前交接提示、交接办理。 */
+    REPAIR_HANDOVER,
+    /** 现场协助申请与增援。 */
+    REPAIR_ASSIST,
+    /** 逾期办理，通知上一级有权处理的负责人。 */
+    REPAIR_ESCALATE,
+    /** 跨车间支援审批。 */
+    REPAIR_HELPER_APPROVAL,
+    /** 接班前、接班后的本人回执提醒。 */
+    REPAIR_RECEIPT_REMINDER,
+
     /**
      * 采购申请：新申请或驳回后新版本提交成功，接收人为本车间主任与维修主管
      */

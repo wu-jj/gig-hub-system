@@ -14,6 +14,7 @@ import com.scxd.gig.security.authentication.role.domain.RoleInfo;
 import com.scxd.gig.security.authentication.role.repository.RoleRepository;
 import com.scxd.gig.security.authentication.user.command.write.UpdateUserAuthorityCommand;
 import com.scxd.gig.security.authentication.user.domain.UserInfo;
+import com.scxd.gig.security.authentication.user.domain.UserDutyChanged;
 import com.scxd.gig.security.authentication.user.dto.UserAccountDTO;
 import com.scxd.gig.security.authentication.user.infrastructure.UserRepository;
 import com.scxd.gig.security.authorization.BizRole;
@@ -22,11 +23,14 @@ import com.scxd.gig.security.authorization.OperatorContext;
 import com.scxd.gig.util.JsonUtil;
 import com.scxd.gig.util.TimeUtil;
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -53,6 +57,7 @@ public class UserAuthorityService {
     private final CurrentOperatorService currentOperatorService;
 
     private final AuditService auditService;
+    private final ApplicationEventPublisher events;
 
     // ------------------------------------------------------------------
     // 派工候选
@@ -78,7 +83,7 @@ public class UserAuthorityService {
     // 授权维护
     // ------------------------------------------------------------------
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public UserAccountDTO updateAuthority(UpdateUserAuthorityCommand command) {
         OperatorContext operator = requireAdmin();
         UserInfo user = userRepository.findById(command.userId())
@@ -94,7 +99,7 @@ public class UserAuthorityService {
         Set<RoleInfo> roles = resolveRoles(user, command.roleIds());
         Workshop workshop = resolveWorkshop(user, command.workshopId());
         Long factoryId = resolveFactoryId(user, command.factoryId(), workshop);
-        requireWorkshopForBusinessRoles(roles, workshop);
+        requireWorkshopForBusinessRoles(roles, workshop, factoryId);
 
         boolean self = operator.userId().equals(user.getId());
         if (self && Boolean.FALSE.equals(command.enabled())) {
@@ -104,6 +109,8 @@ public class UserAuthorityService {
             throw new ServiceException("不能移除当前登录账号的超级管理员角色");
         }
 
+        boolean moved = !Objects.equals(user.getFactoryId(), factoryId)
+                || !Objects.equals(user.getWorkshopId(), workshop == null ? null : workshop.getId());
         user.changeAuthority(employeeNo, displayName, factoryId,
                 null == workshop ? null : workshop.getId(), clientScope);
         user.changeRoles(roles);
@@ -111,7 +118,11 @@ public class UserAuthorityService {
             user.changeEnabled(command.enabled());
         }
         user.markUpdated(String.valueOf(operator.userId()), TimeUtil.now());
-        UserInfo saved = userRepository.save(user);
+        // 先完成账号行更新，再让订阅方读取刚提交的在途邀请。
+        UserInfo saved = userRepository.saveAndFlush(user);
+        if (moved || !saved.isEnabled() || command.roleIds() != null) {
+            events.publishEvent(new UserDutyChanged(saved.getId(), moved));
+        }
 
         recordAudit(saved, command, previousState, saved.isEnabled() ? "ENABLED" : "DISABLED");
         return UserAccountDTO.of(saved);
@@ -243,9 +254,13 @@ public class UserAuthorityService {
     /**
      * 派工类业务岗位必须归属明确车间，否则无法进入候选集，也无法做车间数据隔离。
      */
-    private void requireWorkshopForBusinessRoles(Set<RoleInfo> roles, Workshop workshop) {
-        boolean businessRole = roles.stream()
-                .anyMatch(role -> BizRole.ADMIN.getRoleId() != role.getRoleId());
+    private void requireWorkshopForBusinessRoles(Set<RoleInfo> roles, Workshop workshop, Long factoryId) {
+        Set<Integer> factoryRoles = Set.of(BizRole.PRODUCTION_MANAGER.getRoleId(), BizRole.FACTORY_DIRECTOR.getRoleId());
+        if (factoryId == null && roles.stream().anyMatch(role -> factoryRoles.contains(role.getRoleId()))) {
+            throw new ServiceException("生产经理、厂长必须归属明确工厂");
+        }
+        boolean businessRole = roles.stream().anyMatch(role -> BizRole.ADMIN.getRoleId() != role.getRoleId()
+                && !factoryRoles.contains(role.getRoleId()));
         if (businessRole && null == workshop) {
             throw new ServiceException("派工类业务角色必须归属明确车间");
         }

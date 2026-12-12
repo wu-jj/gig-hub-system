@@ -21,6 +21,10 @@ import java.time.LocalDate;
  * @param dispatchedTo      首次派单日期止（含）
  * @param createdFrom       创建日期起（含）
  * @param createdTo         创建日期止（含）
+ * @param excludeWaitAccept 排除待接单，用于已接任务列表
+ * @param product           产品型号快照关键字
+ * @param process           工序名称快照关键字
+ * @param machine           机台号或名称快照关键字
  */
 @Schema(description = "调试单列表查询条件")
 public record DebugQueryCommand(
@@ -58,6 +62,18 @@ public record DebugQueryCommand(
         LocalDate createdFrom,
 
         @Schema(description = "创建日期止")
-        LocalDate createdTo
+        LocalDate createdTo,
+
+        @Schema(description = "排除待接单")
+        Boolean excludeWaitAccept,
+
+        @Schema(description = "产品型号关键字")
+        String product,
+
+        @Schema(description = "工序名称关键字")
+        String process,
+
+        @Schema(description = "机台号或名称关键字")
+        String machine
 ) {
 }

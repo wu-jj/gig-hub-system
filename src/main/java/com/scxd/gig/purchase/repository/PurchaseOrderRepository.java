@@ -12,6 +12,8 @@ import jakarta.persistence.criteria.Subquery;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDate;
@@ -39,6 +41,17 @@ public interface PurchaseOrderRepository extends JpaRepository<PurchaseOrder, Lo
      */
     List<PurchaseOrder> findByRepairNoOrderBySubmittedAtAscIdAsc(String repairNo);
 
+    /** 只取每组实际最新且在当前人员可读范围内的版本，不用旧版本替代。 */
+    @Query("""
+            select p from PurchaseOrder p
+            where p.repairNo = :repairNo and p.workshopId = :workshopId
+              and (:requesterId is null or p.requesterId = :requesterId or p.currentReceiverId = :requesterId)
+              and p.version = (select max(newer.version) from PurchaseOrder newer where newer.groupNo = p.groupNo)
+            order by p.submittedAt desc, p.id desc
+            """)
+    List<PurchaseOrder> findLatestForRepair(@Param("repairNo") String repairNo, @Param("workshopId") Long workshopId,
+                                           @Param("requesterId") Long requesterId);
+
     /**
      * 同维修单下指定状态的采购版本，用于识别未处置采购。
      */
@@ -61,7 +74,8 @@ public interface PurchaseOrderRepository extends JpaRepository<PurchaseOrder, Lo
                 predicates.add(builder.equal(root.get("workshopId"), workshopId));
             }
             if (null != requesterId) {
-                predicates.add(builder.equal(root.get("requesterId"), requesterId));
+                predicates.add(builder.or(builder.equal(root.get("requesterId"), requesterId),
+                        builder.equal(root.get("currentReceiverId"), requesterId)));
             }
             if (null != command) {
                 if (StringUtils.hasText(command.status())) {

@@ -8,7 +8,6 @@ import com.scxd.gig.app.core.session.SessionStore
 import com.scxd.gig.app.core.util.Ids
 import com.scxd.gig.app.core.util.TimeUtil
 import com.scxd.gig.app.data.local.PendingPhotoEntity
-import com.scxd.gig.app.data.model.AttachmentDto
 import com.scxd.gig.app.data.model.DebugAcceptRequest
 import com.scxd.gig.app.data.model.DebugActionResult
 import com.scxd.gig.app.data.model.DebugClaimRequest
@@ -26,6 +25,7 @@ import com.scxd.gig.app.data.model.UserAccountDto
 import com.scxd.gig.app.data.model.UserVo
 import com.scxd.gig.app.data.repository.AttachmentRepository
 import com.scxd.gig.app.data.repository.DebugRepository
+import com.scxd.gig.app.ui.common.CaptureRequest
 import com.scxd.gig.app.ui.common.Tone
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -63,6 +63,7 @@ class DebugDetailViewModel(
         val order: DebugOrderDto? get() = detail?.order
     }
 
+    private val orderBaseUrl = sessionStore.baseUrl
     private val _state = MutableStateFlow(UiState(user = sessionStore.user))
     val state: StateFlow<UiState> = _state.asStateFlow()
 
@@ -116,14 +117,7 @@ class DebugDetailViewModel(
     // 照片
     // ------------------------------------------------------------------
 
-    fun uploadPhoto(
-        path: String,
-        stage: String,
-        machineCode: String? = null,
-        relatedOriginalNo: String? = null,
-        supplementReason: String? = null
-    ) {
-        val order = _state.value.order ?: return
+    fun uploadPhoto(path: String, capture: CaptureRequest) {
         if (_state.value.uploading) return
 
         viewModelScope.launch {
@@ -131,14 +125,16 @@ class DebugDetailViewModel(
             val draft = AttachmentRepository.PhotoDraft(
                 bizType = BIZ_TYPE,
                 bizNo = orderNo,
-                stage = stage,
-                roundNo = order.currentRoundNo,
-                dispatchNo = order.currentDispatchNo,
-                machineCode = machineCode,
+                stage = capture.stage,
+                roundNo = capture.roundNo,
+                dispatchNo = capture.dispatchNo,
+                machineCode = capture.uploadMachineCode,
+                relatedOriginalNo = capture.relatedOriginalNo,
+                supplementReason = capture.supplementReason,
                 shotAt = TimeUtil.nowIso(),
-                relatedOriginalNo = relatedOriginalNo,
-                supplementReason = supplementReason,
-                file = File(path)
+                file = File(path),
+                ownerUserId = capture.ownerUserId,
+                baseUrl = orderBaseUrl
             )
             val outcome = attachmentRepository.submit(draft)
             val confirmed = outcome is AttachmentRepository.SubmitOutcome.Confirmed
@@ -207,6 +203,9 @@ class DebugDetailViewModel(
             ?: return@withOrder fail("当前没有派发批次")
         val roundNo = order.currentRoundNo
             ?: return@withOrder fail("当前没有进行中的轮次")
+        val detail = _state.value.detail ?: return@withOrder
+        val missing = missingDebugPhotos(detail)
+        if (missing.isNotEmpty()) return@withOrder fail("本轮还缺：${missing.joinToString("、")}")
         act("submit", order) { id ->
             repository.submit(
                 DebugSubmitRequest(
@@ -384,18 +383,6 @@ class DebugDetailViewModel(
     private companion object {
         const val BIZ_TYPE = "DEBUG"
     }
-}
-
-/** 本轮还缺哪些必拍照片（只统计服务端已确认的）。 */
-fun missingDebugPhotos(attachments: List<AttachmentDto>, roundNo: Int?): List<String> {
-    val confirmed = attachments.filter { it.roundNo == roundNo }
-    val missing = mutableListOf<String>()
-    // 首轮要求工位照与产品照齐全；返工与纠错轮只要求本轮新增产品照。
-    if (roundNo == null || roundNo <= 1) {
-        if (confirmed.none { it.stage == STAGE_STATION }) missing += "工位照"
-    }
-    if (confirmed.none { it.stage == STAGE_PRODUCT }) missing += "产品完工照"
-    return missing
 }
 
 const val STAGE_STATION = "STATION"

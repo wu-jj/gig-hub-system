@@ -19,6 +19,8 @@ import java.time.LocalDateTime;
  * @param detail        补充明细
  * @param newBizNo      动作产生的新单号或新轮次
  * @param requestId     客户端请求标识，与 biz_request 对应
+ * @param onBehalfOfId 代记时被代理的人员标识
+ * @param actionSource 办理来源，定时任务由服务端强制标记
  * @param occurredAt    业务生效时间，缺省取服务器确认时间
  */
 @Builder
@@ -33,6 +35,8 @@ public record AuditCommand(
         String detail,
         String newBizNo,
         String requestId,
-        LocalDateTime occurredAt
+        LocalDateTime occurredAt,
+        Long onBehalfOfId,
+        String actionSource
 ) {
 }

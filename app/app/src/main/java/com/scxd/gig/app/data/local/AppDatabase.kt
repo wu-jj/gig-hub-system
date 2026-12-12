@@ -2,7 +2,6 @@ package com.scxd.gig.app.data.local
 
 import androidx.room.Dao
 import androidx.room.Database
-import androidx.room.Delete
 import androidx.room.Entity
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
@@ -10,6 +9,7 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.RoomDatabase
 import kotlinx.coroutines.flow.Flow
+import java.security.MessageDigest
 
 /**
  * 弱网暂存的照片。
@@ -51,6 +51,7 @@ data class PendingPhotoEntity(
         const val STATUS_PENDING = "PENDING"
         const val STATUS_FAILED = "FAILED"
         const val STATUS_REJECTED = "REJECTED"
+        const val STATUS_MANUAL = "MANUAL"
 
         val RETRYABLE = listOf(STATUS_PENDING, STATUS_FAILED)
     }
@@ -62,20 +63,17 @@ interface PendingPhotoDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: PendingPhotoEntity)
 
-    @Delete
-    suspend fun delete(entity: PendingPhotoEntity)
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertRecovered(entity: PendingPhotoEntity): Long
 
-    @Query("SELECT * FROM pending_photo ORDER BY createdAt ASC")
-    fun observeAll(): Flow<List<PendingPhotoEntity>>
+    @Query("SELECT * FROM pending_photo WHERE ownerUserId = :ownerUserId ORDER BY createdAt ASC")
+    fun observeAll(ownerUserId: Long): Flow<List<PendingPhotoEntity>>
 
-    @Query("SELECT * FROM pending_photo WHERE bizType = :bizType AND bizNo = :bizNo ORDER BY createdAt ASC")
-    fun observeByBiz(bizType: String, bizNo: String): Flow<List<PendingPhotoEntity>>
+    @Query("SELECT * FROM pending_photo WHERE ownerUserId = :ownerUserId AND bizType = :bizType AND bizNo = :bizNo ORDER BY createdAt ASC")
+    fun observeByBiz(ownerUserId: Long, bizType: String, bizNo: String): Flow<List<PendingPhotoEntity>>
 
-    @Query("SELECT * FROM pending_photo WHERE bizType = :bizType AND bizNo = :bizNo ORDER BY createdAt ASC")
-    suspend fun listByBiz(bizType: String, bizNo: String): List<PendingPhotoEntity>
-
-    @Query("SELECT * FROM pending_photo WHERE clientRecordId = :clientRecordId LIMIT 1")
-    suspend fun findById(clientRecordId: String): PendingPhotoEntity?
+    @Query("SELECT * FROM pending_photo WHERE ownerUserId = :ownerUserId AND clientRecordId = :clientRecordId LIMIT 1")
+    suspend fun findById(ownerUserId: Long, clientRecordId: String): PendingPhotoEntity?
 
     /** 可补传的记录：只取当前登录账号名下的，避免跨账号补传。 */
     @Query(
@@ -84,20 +82,23 @@ interface PendingPhotoDao {
     )
     suspend fun claimable(ownerUserId: Long): List<PendingPhotoEntity>
 
-    @Query("UPDATE pending_photo SET syncStatus = :status, lastError = :error, attemptCount = attemptCount + 1 WHERE clientRecordId = :clientRecordId")
-    suspend fun markFailure(clientRecordId: String, status: String, error: String?)
+    @Query("UPDATE pending_photo SET syncStatus = :status, lastError = :error, attemptCount = attemptCount + 1 WHERE ownerUserId = :ownerUserId AND clientRecordId = :clientRecordId")
+    suspend fun markFailure(ownerUserId: Long, clientRecordId: String, status: String, error: String?)
 
-    @Query("UPDATE pending_photo SET syncStatus = :status, attachmentNo = :attachmentNo, lastError = NULL WHERE clientRecordId = :clientRecordId")
-    suspend fun markConfirmed(clientRecordId: String, attachmentNo: String?, status: String)
+    @Query("SELECT COUNT(*) FROM pending_photo WHERE ownerUserId = :ownerUserId AND syncStatus != 'CONFIRMED'")
+    fun observePendingCount(ownerUserId: Long): Flow<Int>
 
-    @Query("SELECT COUNT(*) FROM pending_photo WHERE syncStatus != 'CONFIRMED'")
-    fun observePendingCount(): Flow<Int>
-
-    @Query("DELETE FROM pending_photo WHERE clientRecordId = :clientRecordId")
-    suspend fun deleteById(clientRecordId: String)
+    @Query("DELETE FROM pending_photo WHERE ownerUserId = :ownerUserId AND clientRecordId = :clientRecordId")
+    suspend fun deleteById(ownerUserId: Long, clientRecordId: String): Int
 }
 
 @Database(entities = [PendingPhotoEntity::class], version = 1, exportSchema = false)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun pendingPhotoDao(): PendingPhotoDao
+}
+
+/** 保留未标注服务归属的旧库；各服务只打开各自的待同步照片库。 */
+internal fun pendingPhotoDatabaseName(baseUrl: String): String {
+    val digest = MessageDigest.getInstance("SHA-256").digest(baseUrl.toByteArray(Charsets.UTF_8))
+    return digest.joinToString(prefix = "gig-photos-", postfix = ".db", separator = "") { "%02x".format(it) }
 }

@@ -20,14 +20,20 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.scxd.gig.app.core.constant.Labels
 import com.scxd.gig.app.core.util.TimeUtil
+import com.scxd.gig.app.core.util.snapshotDisplayName
+import com.scxd.gig.app.data.model.InspectionPoolBody
 import com.scxd.gig.app.data.model.InspectionPoolDto
 import com.scxd.gig.app.ui.common.EmptyBlock
 import com.scxd.gig.app.ui.common.ErrorBlock
@@ -37,6 +43,7 @@ import com.scxd.gig.app.ui.common.LoadingBlock
 import com.scxd.gig.app.ui.common.NoticeBanner
 import com.scxd.gig.app.ui.common.StatusChip
 import com.scxd.gig.app.ui.common.StatusTone
+import com.scxd.gig.app.ui.common.dateGroups
 
 private val CLAIM_OPTIONS: List<Pair<String, String>> = listOf(
     InspectionPoolViewModel.CLAIM_UNCLAIMED to "可领取",
@@ -54,14 +61,31 @@ private val CLAIM_OPTIONS: List<Pair<String, String>> = listOf(
 fun InspectionPoolScreen(
     viewModel: InspectionPoolViewModel,
     onBack: () -> Unit,
-    onOpen: (String) -> Unit
+    onOpen: (String) -> Unit,
+    bottomBar: @Composable () -> Unit = {}
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val list = state.list
     val me = viewModel.currentUserId
 
+    var filtering by rememberSaveable { mutableStateOf(false) }
+    var toggled by rememberSaveable(state.filters, state.claimState) { mutableStateOf(emptyList<String>()) }
+    if (filtering) {
+        InspectionPoolFilters(state.filters, { filtering = false }) {
+            viewModel.applyFilters(it)
+            filtering = false
+        }
+    }
+
     Scaffold(
-        topBar = { GigTopBar(title = "待检池", onBack = onBack, onRefresh = viewModel::refresh) }
+        topBar = {
+            GigTopBar(title = "待检池", onBack = onBack, onRefresh = viewModel::refresh) {
+                TextButton(onClick = {
+                    filtering = true
+                }) { Text(if (state.filters == InspectionPoolBody()) "筛选" else "已筛选") }
+            }
+        },
+        bottomBar = bottomBar
     ) { padding ->
         Column(
             modifier = Modifier
@@ -103,7 +127,11 @@ fun InspectionPoolScreen(
                     contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 24.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(list.items, key = { "${it.orderNo}-${it.roundNo}" }) { item ->
+                    dateGroups(
+                        list, toggled, { toggled = it },
+                        group = { it.dateGroup() },
+                        key = { "${it.orderNo}-${it.roundNo}" }
+                    ) { item ->
                         PoolCard(
                             item = item,
                             me = me,
@@ -176,13 +204,17 @@ private fun PoolCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            Text(
+                "调试员 ${item.assigneeSnapshot.snapshotDisplayName() ?: "-"}",
+                style = MaterialTheme.typography.bodySmall
+            )
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = when {
                         item.claimedBy == null -> "尚未领取"
                         claimedByMe -> "我已领取"
-                        else -> "已由 ${item.claimedSnapshot ?: "他人"} 领取"
+                        else -> "已由 ${item.claimedSnapshot.snapshotDisplayName() ?: "他人"} 领取"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

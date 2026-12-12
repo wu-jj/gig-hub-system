@@ -2,6 +2,10 @@ package com.scxd.gig.app.data.model
 
 import kotlinx.serialization.Serializable
 
+/** 工作台从组织资料接口读取当前账号绑定的工厂、车间名称。 */
+@Serializable
+data class OrganizationNameDto(val id: Long, val name: String)
+
 /** 机台台账。code 是照片水印内容。 */
 @Serializable
 data class MachineDto(

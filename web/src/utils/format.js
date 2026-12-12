@@ -84,3 +84,15 @@ export function shortText(text, max = 40) {
   if (!text) return '-'
   return text.length > max ? `${text.slice(0, max)}…` : text
 }
+
+// 新单存储身份快照，老单可能仅保存姓名。展示时保留业务当时的称呼。
+export function personName(snapshot, fallback = '-') {
+  if (!snapshot) return fallback
+  if (typeof snapshot === 'string' && !snapshot.trim().startsWith('{')) return snapshot
+  try {
+    const person = typeof snapshot === 'string' ? JSON.parse(snapshot) : snapshot
+    return person.name || person.displayName || person.username || person.employeeNo || fallback
+  } catch {
+    return fallback
+  }
+}

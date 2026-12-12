@@ -13,7 +13,7 @@
               <el-tag v-if="isTerminal" size="small" type="info">终态</el-tag>
             </div>
             <div class="header-actions">
-              <el-button v-if="canConfirm" type="primary" @click="openConfirm">提交确认结论</el-button>
+              <el-button v-if="canConfirm" type="primary" @click="openConfirm">提交验收结论</el-button>
               <el-button v-if="canVoid" type="danger" plain @click="openVoid">作废</el-button>
               <el-button @click="reload">刷新</el-button>
             </div>
@@ -31,8 +31,8 @@
           <el-descriptions-item label="所在工位">{{ order.station || '-' }}</el-descriptions-item>
           <el-descriptions-item label="故障分类">{{ order.faultType || '-' }}</el-descriptions-item>
           <el-descriptions-item label="派工方式">{{ labelOf(ASSIGN_TYPE, order.assignType) }}</el-descriptions-item>
-          <el-descriptions-item label="被派维修员">{{ order.assigneeSnapshot || '-' }}</el-descriptions-item>
-          <el-descriptions-item label="派工人">{{ order.dispatchedSnapshot || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="被派维修员">{{ personName(order.assigneeSnapshot) }}</el-descriptions-item>
+          <el-descriptions-item label="派工人">{{ personName(order.dispatchedSnapshot) }}</el-descriptions-item>
           <el-descriptions-item label="派工时间">{{ formatDateTime(order.dispatchedAt) }}</el-descriptions-item>
           <el-descriptions-item label="接单时间">{{ formatDateTime(order.acceptedAt) }}</el-descriptions-item>
           <el-descriptions-item label="期望修复时间">{{ formatDateTime(order.expectedAt) }}</el-descriptions-item>
@@ -43,6 +43,7 @@
           <el-descriptions-item label="停机开始">{{ formatDateTime(order.downtimeStart) }}</el-descriptions-item>
           <el-descriptions-item label="停机结束">{{ formatDateTime(order.downtimeEnd) }}</el-descriptions-item>
           <el-descriptions-item label="业务版本">{{ order.businessVersion ?? '-' }}</el-descriptions-item>
+          <el-descriptions-item v-if="order.relatedRepairNo" label="关联原单">{{ order.relatedRepairNo }}</el-descriptions-item>
           <el-descriptions-item label="故障说明" :span="3">{{ order.faultDescription || '-' }}</el-descriptions-item>
           <el-descriptions-item label="备注" :span="3">{{ order.remark || '-' }}</el-descriptions-item>
           <el-descriptions-item v-if="order.voidReason" label="作废原因" :span="3">
@@ -53,10 +54,10 @@
           </el-descriptions-item>
         </el-descriptions>
 
-        <div class="gig-readonly-tip" style="margin-top: 8px">
-          写动作都需要携带当前业务版本；状态已被他人更新时服务端会返回冲突，请刷新后重试。
-        </div>
+
       </el-card>
+
+      <RepairWorkflowPanel v-if="order" :detail="detail" @changed="reload" />
 
       <el-card v-if="order" shadow="never" style="margin-top: 12px">
         <template #header>
@@ -83,7 +84,7 @@
       </el-card>
 
       <el-card v-if="order" shadow="never" style="margin-top: 12px">
-        <template #header><span class="gig-section-title">维修轮次与主任结论</span></template>
+        <template #header><span class="gig-section-title">维修轮次与验收结论</span></template>
         <el-table :data="detail.rounds" size="small" border empty-text="暂无维修轮次">
           <el-table-column prop="roundNo" label="轮次" width="70" />
           <el-table-column label="轮次原因" width="110">
@@ -103,7 +104,7 @@
               {{ row.inProgress ? `进行中 ${formatMinutes(row.elapsedMinutes)}` : formatMinutes(row.repairMinutes) }}
             </template>
           </el-table-column>
-          <el-table-column label="主任结论" width="110">
+          <el-table-column label="验收结论" width="110">
             <template #default="{ row }">
               <StatusTag :map="REPAIR_CONFIRM_RESULT" :value="row.confirmResult" />
             </template>
@@ -184,6 +185,7 @@
           <AttachmentUploader
             biz-type="REPAIR"
             :biz-no="order.repairNo"
+            v-if="canFault"
             stage="FAULT"
             :round-no="order.currentRoundNo ?? null"
             :machine-code="order.machineCode || ''"
@@ -192,6 +194,7 @@
           <AttachmentUploader
             biz-type="REPAIR"
             :biz-no="order.repairNo"
+            v-if="canConfirm"
             stage="CONFIRM"
             :round-no="order.currentRoundNo ?? null"
             :machine-code="order.machineCode || ''"
@@ -218,21 +221,22 @@
         <AttachmentGallery
           :attachments="detail.attachments"
           :allow-supplement="canUpload"
+          :supplement-filter="canSupplement"
           @supplement="onSupplement"
         />
       </el-card>
 
       <el-card v-if="order" shadow="never" style="margin-top: 12px">
         <template #header><span class="gig-section-title">操作审计</span></template>
-        <AuditTimeline :events="detail.events" />
+        <AuditTimeline :events="detail.events" :assignments="detail.assignments" />
       </el-card>
 
       <el-empty v-if="!order && !loading" description="维修单不存在或无权查看" />
     </div>
 
-    <el-dialog v-model="confirmVisible" title="提交主任确认结论" width="520px">
+    <el-dialog v-model="confirmVisible" title="提交验收结论" width="520px">
       <el-alert type="info" :closable="false" style="margin-bottom: 12px">
-        本轮只产生一次有效结论；两位有权主任竞争时只接受首个有效结论。确认成功即结单，返工将追加新轮给原维修员。
+        本轮只产生一次有效结论；两位有权主任竞争时只接受首个有效结论。通过后结单。返工会追加新轮，原维修员不能继续时转为待交接。
       </el-alert>
       <el-form ref="confirmFormRef" :model="confirmForm" :rules="confirmRules" label-width="110px">
         <el-form-item label="确认轮次">
@@ -270,6 +274,9 @@
         作废后原记录、轮次、附件与采购全部保留；仍存在未处置采购时服务端会拒绝作废，需先完成采购处置。
       </el-alert>
       <el-form ref="voidFormRef" :model="voidForm" :rules="voidRules" label-width="110px">
+        <el-form-item label="关联原单">
+          <el-input v-model.trim="voidForm.relatedRepairNo" maxlength="32" placeholder="重复报修时填写保留的工单号" />
+        </el-form-item>
         <el-form-item label="作废原因" prop="reason">
           <el-input
             v-model="voidForm.reason"
@@ -305,8 +312,9 @@ import {
   labelOf
 } from '@/constants/enums'
 import { confirmRepairOrder, repairOrderDetail, voidRepairOrder } from '@/api/repair'
-import { newRequestId } from '@/utils/request-id'
-import { formatDateTime, formatMinutes } from '@/utils/format'
+import RepairWorkflowPanel from './RepairWorkflowPanel.vue'
+import { requestForForm } from '@/utils/request-id'
+import { formatDateTime, formatMinutes, personName } from '@/utils/format'
 import StatusTag from '@/components/StatusTag.vue'
 import AttachmentGallery from '@/components/AttachmentGallery.vue'
 import AttachmentUploader from '@/components/AttachmentUploader.vue'
@@ -329,7 +337,8 @@ const confirmForm = reactive({ result: 'SUCCESS', reason: '' })
 
 const voidVisible = ref(false)
 const voidFormRef = ref()
-const voidForm = reactive({ reason: '' })
+const voidForm = reactive({ reason: '', relatedRepairNo: '' })
+let formRequest
 
 const confirmRules = {
   result: [{ required: true, message: '请选择确认结论', trigger: 'change' }],
@@ -365,15 +374,22 @@ const isTerminal = computed(() => ['SUCCESS', 'VOIDED'].includes(order.value?.st
 
 const canConfirm = computed(
   () =>
-    auth.has(PERM.REPAIR_CONFIRM) &&
+    auth.has(PERM.REPAIR_CONFIRM) && detail.value?.availableActions?.includes('CONFIRM') &&
     order.value?.status === 'WAIT_CONFIRM' &&
     !!currentRound.value &&
     !currentRound.value.confirmResult
 )
 
-const canVoid = computed(() => auth.has(PERM.REPAIR_VOID) && !!order.value && !isTerminal.value)
+const canVoid = computed(() => auth.has(PERM.REPAIR_VOID) && detail.value?.availableActions?.includes('VOID') && !isTerminal.value)
 
-const canUpload = computed(() => auth.has(PERM.ATTACHMENT_UPLOAD) && !!order.value && !isTerminal.value)
+const canFault = computed(() => auth.has(PERM.REPAIR_CREATE) && auth.roles.includes('车间主任')
+  && auth.workshopId === order.value?.workshopId && !isTerminal.value)
+const canUpload = computed(() => auth.has(PERM.ATTACHMENT_UPLOAD) && (canFault.value || canConfirm.value))
+
+function canSupplement(item) {
+  return item.uploaderId === auth.userId && item.roundNo === order.value?.currentRoundNo
+    && ((item.stage === 'FAULT' && canFault.value) || (item.stage === 'CONFIRM' && canConfirm.value))
+}
 
 async function reload() {
   if (!repairNo.value) return
@@ -400,6 +416,7 @@ function businessVersion() {
 }
 
 function openConfirm() {
+  formRequest = requestForForm('REPCFM')
   confirmForm.result = 'SUCCESS'
   confirmForm.reason = ''
   confirmVisible.value = true
@@ -412,23 +429,30 @@ async function submitConfirm() {
 
   saving.value = true
   try {
-    await confirmRepairOrder({
-      requestId: newRequestId('REPCFM'),
+    await confirmRepairOrder(formRequest({
       repairNo: repairNo.value,
       roundNo: order.value?.currentRoundNo ?? null,
       businessVersion: businessVersion(),
       result: confirmForm.result,
       reason: confirmForm.reason.trim() || undefined
-    })
+    }))
     ElMessage.success(confirmForm.result === 'SUCCESS' ? '已确认维修成功' : '已退回返工')
     confirmVisible.value = false
     await reload()
+  } catch (error) {
+    if ([403, 409].includes(error.code)) {
+      confirmVisible.value = false
+      voidVisible.value = false
+      await reload()
+    }
   } finally {
     saving.value = false
   }
 }
 
 function openVoid() {
+  formRequest = requestForForm('REPVOID')
+  voidForm.relatedRepairNo = ''
   voidForm.reason = ''
   voidVisible.value = true
 }
@@ -440,15 +464,21 @@ async function submitVoid() {
 
   saving.value = true
   try {
-    await voidRepairOrder({
-      requestId: newRequestId('REPVOID'),
+    await voidRepairOrder(formRequest({
+      relatedRepairNo: voidForm.relatedRepairNo || undefined,
       repairNo: repairNo.value,
       businessVersion: businessVersion(),
       reason: voidForm.reason.trim()
-    })
+    }))
     ElMessage.success('维修单已作废')
     voidVisible.value = false
     await reload()
+  } catch (error) {
+    if ([403, 409].includes(error.code)) {
+      confirmVisible.value = false
+      voidVisible.value = false
+      await reload()
+    }
   } finally {
     saving.value = false
   }

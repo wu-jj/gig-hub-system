@@ -1,16 +1,23 @@
 package com.scxd.gig.repair.repository;
 
 import com.scxd.gig.repair.command.query.RepairQueryCommand;
+import com.scxd.gig.repair.command.query.RepairQueryCommand.PersonalScope;
+import com.scxd.gig.repair.entity.RepairAssignment;
 import com.scxd.gig.repair.entity.RepairOrder;
 import com.scxd.gig.repair.enums.RepairObjectType;
 import com.scxd.gig.repair.enums.RepairOrderStatus;
 import com.scxd.gig.repair.enums.RepairUrgency;
+import jakarta.persistence.LockModeType;
 import jakarta.persistence.criteria.CriteriaBuilder;
+import jakarta.persistence.criteria.CriteriaQuery;
 import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Root;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDate;
@@ -26,6 +33,11 @@ public interface RepairOrderRepository extends JpaRepository<RepairOrder, Long>,
 
     Optional<RepairOrder> findByRepairNo(String repairNo);
 
+    /** 同一工单的改派、协作审批、验收和定时交接按主单串行，再校验客户端业务版本。 */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select o from RepairOrder o where o.repairNo = :repairNo")
+    Optional<RepairOrder> lockByRepairNo(@Param("repairNo") String repairNo);
+
     /**
      * 列表查询：先按车间与人员范围收敛，再叠加筛选条件。
      *
@@ -34,6 +46,12 @@ public interface RepairOrderRepository extends JpaRepository<RepairOrder, Long>,
      * @param command    筛选条件
      */
     default Specification<RepairOrder> toSpecification(Long workshopId, Long assigneeId, RepairQueryCommand command) {
+        return toSpecification(workshopId, assigneeId, command, null);
+    }
+
+    /** 个人任务只取当前登录人的主修或协作，不改变显式主修筛选及外层数据权限。 */
+    default Specification<RepairOrder> toSpecification(Long workshopId, Long assigneeId, RepairQueryCommand command,
+                                                      Long currentUserId) {
         return (root, query, builder) -> {
             List<Predicate> predicates = new ArrayList<>();
             if (null != workshopId) {
@@ -43,8 +61,15 @@ public interface RepairOrderRepository extends JpaRepository<RepairOrder, Long>,
                 predicates.add(builder.equal(root.get("assigneeId"), assigneeId));
             }
             if (null != command) {
+                if (command.personalScope() != null) {
+                    predicates.add(currentUserId == null ? builder.disjunction()
+                            : personal(root, query, builder, command.personalScope(), currentUserId));
+                }
                 if (StringUtils.hasText(command.status())) {
                     predicates.add(builder.equal(root.get("status"), RepairOrderStatus.of(command.status())));
+                }
+                if (Boolean.TRUE.equals(command.excludeWaitAccept())) {
+                    predicates.add(builder.notEqual(root.get("status"), RepairOrderStatus.WAIT_ACCEPT));
                 }
                 if (StringUtils.hasText(command.objectType())) {
                     predicates.add(builder.equal(root.get("objectType"), RepairObjectType.of(command.objectType())));
@@ -76,6 +101,30 @@ public interface RepairOrderRepository extends JpaRepository<RepairOrder, Long>,
             }
             return builder.and(predicates.toArray(new Predicate[0]));
         };
+    }
+
+    /** 主修按单据状态区分，协作只看本人的当前批次。存在多次邀请时每张工单仍只计一次。 */
+    private static Predicate personal(Root<RepairOrder> root, CriteriaQuery<?> query, CriteriaBuilder builder,
+                                      PersonalScope scope, Long userId) {
+        Predicate main = builder.equal(root.get("assigneeId"), userId);
+        var helpers = query.subquery(Long.class);
+        var item = helpers.from(RepairAssignment.class);
+        Predicate receipt = switch (scope) {
+            case INBOX -> builder.equal(item.get("status"), "PENDING");
+            case ASSIGNED -> builder.equal(item.get("status"), "ACTIVE");
+            case GENERAL -> item.get("status").in("PENDING", "ACTIVE");
+        };
+        helpers.select(item.get("id")).where(
+                builder.equal(item.get("repairNo"), root.get("repairNo")),
+                builder.equal(item.get("roundNo"), root.get("currentRoundNo")),
+                builder.equal(item.get("participantRole"), "HELPER"),
+                builder.equal(item.get("employeeId"), userId), receipt);
+        if (scope == PersonalScope.INBOX) {
+            main = builder.and(main, builder.equal(root.get("status"), RepairOrderStatus.WAIT_ACCEPT));
+        } else if (scope == PersonalScope.ASSIGNED) {
+            main = builder.and(main, builder.notEqual(root.get("status"), RepairOrderStatus.WAIT_ACCEPT));
+        }
+        return builder.or(main, builder.exists(helpers));
     }
 
     /**

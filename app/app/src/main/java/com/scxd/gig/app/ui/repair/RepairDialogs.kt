@@ -24,7 +24,7 @@ import androidx.compose.ui.unit.dp
 import com.scxd.gig.app.ui.common.FormTextField
 
 /**
- * 主任维修确认。
+ * 维修验收。
  *
  * 返工必须写明原因；维修成功时原因可留空——服务端对成功不强制说明。
  */
@@ -41,7 +41,7 @@ fun RepairConfirmDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("维修确认") },
+        title = { Text("维修验收") },
         text = {
             Column {
                 listOf(
@@ -78,7 +78,7 @@ fun RepairConfirmDialog(
                 FormTextField(
                     value = reason,
                     onValueChange = { reason = it },
-                    label = if (rework) "返工原因" else "确认说明",
+                    label = if (rework) "返工原因" else "验收说明",
                     required = rework,
                     singleLine = false,
                     minLines = 3,

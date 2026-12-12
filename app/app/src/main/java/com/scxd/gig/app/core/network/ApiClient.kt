@@ -33,7 +33,6 @@ class ApiClient(private val sessionStore: SessionStore) {
     }
 
     private val okHttp: OkHttpClient = OkHttpClient.Builder()
-        .addInterceptor(SessionInterceptor(sessionStore))
         .apply {
             if (BuildConfig.DEBUG) {
                 // 只记请求行与状态码，不记请求体与会话头，避免把密码和会话 ID 写进日志。
@@ -52,29 +51,25 @@ class ApiClient(private val sessionStore: SessionStore) {
         .build()
 
     @Volatile
-    private var builtBaseUrl: String? = null
-
-    @Volatile
-    private var builtService: ApiService? = null
+    private var builtService: Pair<String, ApiService>? = null
 
     val service: ApiService
         get() {
             val base = sessionStore.baseUrl
             val current = builtService
-            if (current != null && builtBaseUrl == base) return current
+            if (current?.first == base) return current.second
             return synchronized(this) {
                 val again = builtService
-                if (again != null && builtBaseUrl == base) {
-                    again
+                if (again?.first == base) {
+                    again.second
                 } else {
                     val created = Retrofit.Builder()
                         .baseUrl(base)
-                        .client(okHttp)
+                        .client(okHttp.newBuilder().addInterceptor(SessionInterceptor(sessionStore, base)).build())
                         .addConverterFactory(json.asConverterFactory(JSON_MEDIA_TYPE))
                         .build()
                         .create(ApiService::class.java)
-                    builtBaseUrl = base
-                    builtService = created
+                    builtService = base to created
                     created
                 }
             }

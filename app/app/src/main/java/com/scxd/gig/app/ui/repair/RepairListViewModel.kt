@@ -2,14 +2,17 @@ package com.scxd.gig.app.ui.repair
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.scxd.gig.app.core.constant.Roles
 import com.scxd.gig.app.core.session.SessionStore
 import com.scxd.gig.app.data.model.RepairOrderDto
 import com.scxd.gig.app.data.model.RepairQueryBody
 import com.scxd.gig.app.data.repository.RepairRepository
 import com.scxd.gig.app.ui.common.PagedState
+import com.scxd.gig.app.ui.common.WorkerOrderListMode
 import com.scxd.gig.app.ui.common.failed
 import com.scxd.gig.app.ui.common.loadingMore
 import com.scxd.gig.app.ui.common.refreshing
+import com.scxd.gig.app.ui.common.requestPage
 import com.scxd.gig.app.ui.common.withPage
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -25,7 +28,8 @@ import kotlinx.coroutines.launch
  */
 class RepairListViewModel(
     private val repository: RepairRepository,
-    private val sessionStore: SessionStore
+    sessionStore: SessionStore,
+    private val mode: WorkerOrderListMode = WorkerOrderListMode.GENERAL
 ) : ViewModel() {
 
     data class UiState(
@@ -35,14 +39,22 @@ class RepairListViewModel(
         val mineOnly: Boolean = true
     )
 
-    private val _state = MutableStateFlow(UiState())
+    // 管理人员默认查看服务端授权内的工单，现场人员默认关注自己的任务。
+    private val _state = MutableStateFlow(
+        UiState(
+            status = mode.initialStatus,
+            mineOnly = mode != WorkerOrderListMode.GENERAL || sessionStore.user?.hasRole(Roles.REPAIRER) == true
+        )
+    )
     val state: StateFlow<UiState> = _state.asStateFlow()
 
-    init {
-        load(1)
-    }
+    val currentUserId = sessionStore.user?.userId
+
+    private var generation = 0
+    private var appliedKeyword: String? = null
 
     fun onStatusChange(status: String?) {
+        if (!mode.allowsStatus(status)) return
         _state.update { it.copy(status = status) }
         load(1)
     }
@@ -52,6 +64,7 @@ class RepairListViewModel(
     }
 
     fun onMineOnlyChange(mineOnly: Boolean) {
+        if (mode != WorkerOrderListMode.GENERAL) return
         _state.update { it.copy(mineOnly = mineOnly) }
         load(1)
     }
@@ -60,28 +73,34 @@ class RepairListViewModel(
         load(1)
     }
 
+    /** 前台接单提醒沿用上次已提交的条件，不能把正在输入的关键词提前提交。 */
+    fun refreshInbox() {
+        if (mode == WorkerOrderListMode.INBOX) load(1, preservePages = true)
+    }
+
     fun loadMore() {
         val list = _state.value.list
-        if (!list.hasMore || list.loadingMore) return
+        if (!list.hasMore || list.loading || list.loadingMore) return
         load(list.page + 1)
     }
 
-    private fun load(page: Int) {
+    private fun load(page: Int, preservePages: Boolean = false) {
         val current = _state.value
-        if (page > 1 && current.list.loadingMore) return
+        if (page > 1 && (current.list.loading || current.list.loadingMore)) return
+        val request = ++generation
+        if (page == 1 && !preservePages) appliedKeyword = current.keyword.trim().takeIf(String::isNotEmpty)
+        val keyword = appliedKeyword
+        _state.update {
+            it.copy(list = if (page <= 1) it.list.refreshing() else it.list.loadingMore())
+        }
 
         viewModelScope.launch {
-            _state.update {
-                it.copy(list = if (page <= 1) it.list.refreshing() else it.list.loadingMore())
+            val body = repairQuery(mode, current.mineOnly, current.status, keyword)
+            val response = current.list.requestPage(page, PAGE_SIZE, preservePages) { number, size ->
+                repository.query(body, number, size)
             }
-
-            val body = RepairQueryBody(
-                status = current.status,
-                assigneeId = if (current.mineOnly) sessionStore.user?.userId else null,
-                keyword = current.keyword.trim().takeIf { it.isNotEmpty() }
-            )
-
-            repository.query(body, page, PAGE_SIZE)
+            if (request != generation) return@launch
+            response
                 .onSuccess { result ->
                     _state.update { it.copy(list = it.list.withPage(result, page)) }
                 }
@@ -97,3 +116,11 @@ class RepairListViewModel(
         const val PAGE_SIZE = 20
     }
 }
+
+/** 待接协作可发生在维修中等任意阶段，不能再用主单状态或主修编号限制协作人。 */
+internal fun repairQuery(mode: WorkerOrderListMode, mineOnly: Boolean, status: String?, keyword: String?) =
+    RepairQueryBody(
+        status = status.takeUnless { mode == WorkerOrderListMode.INBOX },
+        keyword = keyword,
+        personalScope = mode.name.takeIf { mineOnly || mode != WorkerOrderListMode.GENERAL }
+    )

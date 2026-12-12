@@ -20,6 +20,7 @@ import java.util.stream.Collectors;
  * @param workshopId  所属车间
  * @param roles       有效业务角色
  * @param clientType  当前请求端（APP/WEB）
+ * @param permissionCodes 有效授权编号
  */
 public record OperatorContext(
         Long userId,
@@ -29,7 +30,8 @@ public record OperatorContext(
         Long factoryId,
         Long workshopId,
         Set<BizRole> roles,
-        String clientType
+        String clientType,
+        Set<Long> permissionCodes
 ) {
 
     public boolean isAdmin() {
@@ -38,6 +40,11 @@ public record OperatorContext(
 
     public boolean has(BizRole role) {
         return roles.contains(role);
+    }
+
+    /** 检查组合动作所需的每项有效权限。 */
+    public boolean hasPermissions(Set<Long> required) {
+        return permissionCodes.containsAll(required);
     }
 
     public boolean hasAny(BizRole... candidates) {

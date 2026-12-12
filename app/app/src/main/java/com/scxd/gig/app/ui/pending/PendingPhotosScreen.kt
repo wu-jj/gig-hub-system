@@ -1,6 +1,9 @@
 package com.scxd.gig.app.ui.pending
 
+import android.graphics.Bitmap
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
@@ -8,17 +11,28 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.scxd.gig.app.core.constant.Labels
+import com.scxd.gig.app.core.util.TimeUtil
 import com.scxd.gig.app.data.repository.AttachmentRepository
 import com.scxd.gig.app.ui.common.EmptyBlock
 import com.scxd.gig.app.ui.common.GigTopBar
@@ -41,6 +55,27 @@ fun PendingPhotosScreen(
     onBack: () -> Unit
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    var recovery by remember { mutableStateOf<AttachmentRepository.LegacyPhoto?>(null) }
+
+    recovery?.let { photo ->
+        AlertDialog(
+            onDismissRequest = { recovery = null },
+            title = { Text("确认原服务") },
+            text = {
+                Text("仅在确认这张照片原本属于以下服务时恢复。恢复后请在待同步列表手动重试。\n\n" +
+                    photo.destination.baseUrl + "\n" + photo.record.bizNo)
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    recovery = null
+                    viewModel.recoverLegacyPhoto(photo)
+                }) { Text("确认恢复") }
+            },
+            dismissButton = {
+                TextButton(onClick = { recovery = null }) { Text("取消") }
+            }
+        )
+    }
 
     Scaffold(
         topBar = {
@@ -84,12 +119,25 @@ fun PendingPhotosScreen(
 
             when {
                 !state.loaded -> LoadingBlock()
-                state.records.isEmpty() -> EmptyBlock("没有待同步的照片")
+                state.records.isEmpty() && state.legacyPhotos.isEmpty() -> EmptyBlock("没有待同步的照片")
                 else -> LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(bottom = 24.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    if (state.legacyPhotos.isNotEmpty()) {
+                        item {
+                            Text("旧版待恢复", style = MaterialTheme.typography.titleSmall)
+                        }
+                        items(state.legacyPhotos, key = { "legacy-" + it.record.clientRecordId }) { photo ->
+                            LegacyPhotoCard(
+                                photo = photo,
+                                repository = attachmentRepository,
+                                onRecover = { recovery = photo },
+                                enabled = !state.recovering
+                            )
+                        }
+                    }
                     items(state.records, key = { it.clientRecordId }) { record ->
                         PendingPhotoCard(
                             record = record,
@@ -99,6 +147,37 @@ fun PendingPhotosScreen(
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LegacyPhotoCard(
+    photo: AttachmentRepository.LegacyPhoto,
+    repository: AttachmentRepository,
+    onRecover: () -> Unit,
+    enabled: Boolean
+) {
+    val bitmap by produceState<Bitmap?>(null, photo) {
+        value = repository.loadLegacyBitmap(photo)
+    }
+    SectionCard {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            bitmap?.let {
+                Image(
+                    bitmap = it.asImageBitmap(),
+                    contentDescription = "旧版草稿照片",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(72.dp)
+                )
+            }
+            Column {
+                val record = photo.record
+                Text("${Labels.attachmentBizType(record.bizType)} ${record.bizNo}")
+                record.machineCode?.let { Text("机台 $it", style = MaterialTheme.typography.bodySmall) }
+                Text(TimeUtil.display(record.shotAt), style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = onRecover, enabled = enabled) { Text("恢复到当前服务") }
             }
         }
     }

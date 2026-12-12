@@ -24,15 +24,23 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.scxd.gig.app.core.constant.Labels
 import com.scxd.gig.app.core.util.TimeUtil
+import com.scxd.gig.app.core.util.snapshotDisplayName
 import com.scxd.gig.app.data.model.DebugOrderDto
+import com.scxd.gig.app.data.model.DebugQueryBody
 import com.scxd.gig.app.ui.common.EmptyBlock
 import com.scxd.gig.app.ui.common.ErrorBlock
 import com.scxd.gig.app.ui.common.FormTextField
@@ -41,6 +49,8 @@ import com.scxd.gig.app.ui.common.LoadMoreFooter
 import com.scxd.gig.app.ui.common.LoadingBlock
 import com.scxd.gig.app.ui.common.StatusChip
 import com.scxd.gig.app.ui.common.StatusTone
+import com.scxd.gig.app.ui.common.WorkerOrderListMode
+import com.scxd.gig.app.ui.common.dateGroups
 
 private val STATUS_OPTIONS: List<Pair<String?, String>> = listOf(
     null to "全部",
@@ -59,14 +69,34 @@ fun DebugListScreen(
     canCreate: Boolean,
     onBack: () -> Unit,
     onOpen: (String) -> Unit,
-    onCreate: () -> Unit
+    onCreate: () -> Unit,
+    title: String = "调试单",
+    mode: WorkerOrderListMode = WorkerOrderListMode.GENERAL,
+    bottomBar: @Composable () -> Unit = {}
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val list = state.list
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        if (mode == WorkerOrderListMode.INBOX && list.loaded) viewModel.refreshInbox() else viewModel.refresh()
+    }
+
+    var filtering by rememberSaveable { mutableStateOf(false) }
+    var toggled by rememberSaveable(state.filters, state.status) { mutableStateOf(emptyList<String>()) }
+    if (filtering) {
+        DebugListFilters(state, mode == WorkerOrderListMode.GENERAL, { filtering = false }) {
+            viewModel.applyFilters(it)
+            filtering = false
+        }
+    }
 
     Scaffold(
         topBar = {
-            GigTopBar(title = "调试单", onBack = onBack, onRefresh = viewModel::refresh)
+            GigTopBar(title = title, onBack = onBack, onRefresh = viewModel::refresh) {
+                TextButton(onClick = {
+                    filtering = true
+                    viewModel.loadOptions()
+                }) { Text(if (state.filters == DebugQueryBody()) "筛选" else "已筛选") }
+            }
         },
         floatingActionButton = {
             if (canCreate) {
@@ -74,7 +104,8 @@ fun DebugListScreen(
                     Icon(Icons.Default.Add, contentDescription = "新建调试单")
                 }
             }
-        }
+        },
+        bottomBar = bottomBar
     ) { padding ->
         Column(
             modifier = Modifier
@@ -87,7 +118,7 @@ fun DebugListScreen(
                     .padding(horizontal = 14.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(STATUS_OPTIONS) { option ->
+                items(STATUS_OPTIONS.filter { mode.allowsStatus(it.first) }) { option ->
                     FilterChip(
                         selected = state.status == option.first,
                         onClick = { viewModel.onStatusChange(option.first) },
@@ -106,19 +137,22 @@ fun DebugListScreen(
                     value = state.keyword,
                     onValueChange = viewModel::onKeywordChange,
                     label = "关键字",
-                    placeholder = "单号、机台、产品",
+                    placeholder = "单号、机台编号",
                     modifier = Modifier.weight(1f)
                 )
-                Spacer(Modifier.width(10.dp))
-                Text(
-                    text = "只看我的",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Switch(
-                    checked = state.mineOnly,
-                    onCheckedChange = viewModel::onMineOnlyChange
-                )
+                TextButton(onClick = viewModel::refresh) { Text("查询") }
+                if (mode == WorkerOrderListMode.GENERAL) {
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = "只看我的",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Switch(
+                        checked = state.mineOnly,
+                        onCheckedChange = viewModel::onMineOnlyChange
+                    )
+                }
             }
             Spacer(Modifier.height(8.dp))
 
@@ -137,7 +171,11 @@ fun DebugListScreen(
                     ),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(list.items, key = { it.orderNo.orEmpty() }) { order ->
+                    dateGroups(
+                        list, toggled, { toggled = it },
+                        group = { it.dateGroup() },
+                        key = { it.orderNo.orEmpty() }
+                    ) { order ->
                         DebugOrderCard(order = order, onClick = { order.orderNo?.let(onOpen) })
                     }
                     item {
@@ -193,7 +231,7 @@ private fun DebugOrderCard(order: DebugOrderDto, onClick: () -> Unit) {
             Spacer(Modifier.height(6.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = "处理人 ${order.assigneeSnapshot ?: "未指派"}",
+                    text = "处理人 ${order.assigneeSnapshot.snapshotDisplayName() ?: "未指派"}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f)
@@ -204,6 +242,10 @@ private fun DebugOrderCard(order: DebugOrderDto, onClick: () -> Unit) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            Text(
+                "准备 ${Labels.preparationStatus(order.preparationStatus)} · 第 ${order.currentRoundNo ?: "-"} 轮 · 第 ${order.currentDispatchNo ?: "-"} 派",
+                style = MaterialTheme.typography.bodySmall
+            )
             val rework = order.reworkCount ?: 0
             val correction = order.correctionCount ?: 0
             if (rework > 0 || correction > 0) {

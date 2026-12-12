@@ -4,14 +4,16 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.scxd.gig.app.core.util.TimeUtil
 import com.scxd.gig.app.data.model.MessageDto
-import com.scxd.gig.app.data.model.MessageQueryBody
 import com.scxd.gig.app.data.repository.NotificationRepository
 import com.scxd.gig.app.ui.common.PagedState
 import com.scxd.gig.app.ui.common.Tone
 import com.scxd.gig.app.ui.common.failed
 import com.scxd.gig.app.ui.common.loadingMore
 import com.scxd.gig.app.ui.common.refreshing
+import com.scxd.gig.app.ui.common.requestPage
 import com.scxd.gig.app.ui.common.withPage
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -31,6 +33,7 @@ class MessageListViewModel(
     data class UiState(
         val list: PagedState<MessageDto> = PagedState(),
         val unreadOnly: Boolean = false,
+        val filters: MessageFilters = MessageFilters(),
         val marking: Boolean = false,
         val message: String? = null,
         val messageTone: Tone = Tone.INFO
@@ -42,24 +45,29 @@ class MessageListViewModel(
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state.asStateFlow()
 
-    init {
-        load(1)
-    }
+    private var loadJob: Job? = null
 
     fun consumeMessage() {
         _state.update { it.copy(message = null) }
     }
 
     fun onUnreadOnlyChange(unreadOnly: Boolean) {
-        _state.update { it.copy(unreadOnly = unreadOnly) }
+        if (_state.value.unreadOnly == unreadOnly) return
+        _state.update { it.copy(unreadOnly = unreadOnly, list = PagedState()) }
         load(1)
     }
 
-    fun refresh() = load(1)
+    fun onFiltersChange(filters: MessageFilters) {
+        if (_state.value.filters == filters) return
+        _state.update { it.copy(filters = filters, list = PagedState()) }
+        load(1)
+    }
+
+    fun refresh() = load(1, preservePages = true)
 
     fun loadMore() {
         val list = _state.value.list
-        if (!list.hasMore || list.loadingMore) return
+        if (!list.hasMore || list.loading || list.loadingMore) return
         load(list.page + 1)
     }
 
@@ -110,18 +118,20 @@ class MessageListViewModel(
         }
     }
 
-    private fun load(page: Int) {
+    private fun load(page: Int, preservePages: Boolean = false) {
         val current = _state.value
         if (page > 1 && current.list.loadingMore) return
 
-        viewModelScope.launch {
-            _state.update {
-                it.copy(list = if (page <= 1) it.list.refreshing() else it.list.loadingMore())
+        loadJob?.cancel()
+        _state.update {
+            it.copy(list = if (page <= 1) it.list.refreshing() else it.list.loadingMore())
+        }
+        loadJob = viewModelScope.launch {
+            val result = current.list.requestPage(page, PAGE_SIZE, preservePages) { number, size ->
+                repository.messages(current.filters.toQuery(current.unreadOnly), number, size)
             }
-
-            val body = MessageQueryBody(read = if (current.unreadOnly) false else null)
-            repository.messages(body, page, PAGE_SIZE)
-                .onSuccess { result ->
+            ensureActive()
+            result.onSuccess { result ->
                     _state.update { it.copy(list = it.list.withPage(result, page)) }
                 }
                 .onFailure { error ->

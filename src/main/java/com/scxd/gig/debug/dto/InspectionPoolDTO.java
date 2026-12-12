@@ -4,6 +4,7 @@ import com.scxd.gig.debug.entity.DebugOrder;
 import com.scxd.gig.debug.entity.DebugRound;
 import io.swagger.v3.oas.annotations.media.Schema;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 
 /**
@@ -39,7 +40,9 @@ public record InspectionPoolDTO(
         @Schema(description = "领取时间")
         LocalDateTime claimedAt,
         @Schema(description = "领取状态：UNCLAIMED 未领取 / MINE 本人已领取 / OTHER 他人已领取")
-        String claimState
+        String claimState,
+        @Schema(description = "主单首次派单日期，重新送检不改变日期分组")
+        LocalDate dispatchDate
 ) {
 
     public static InspectionPoolDTO of(DebugRound round, DebugOrder order, Long operatorId) {
@@ -65,7 +68,8 @@ public record InspectionPoolDTO(
                 round.getClaimedBy(),
                 round.getClaimedSnapshot(),
                 round.getClaimedAt(),
-                claimState
+                claimState,
+                order.getFirstDispatchedAt() == null ? null : order.getFirstDispatchedAt().toLocalDate()
         );
     }
 }

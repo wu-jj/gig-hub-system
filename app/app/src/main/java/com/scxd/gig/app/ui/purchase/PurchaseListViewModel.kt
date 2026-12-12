@@ -2,10 +2,12 @@ package com.scxd.gig.app.ui.purchase
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.scxd.gig.app.core.constant.Perm
 import com.scxd.gig.app.core.session.SessionStore
 import com.scxd.gig.app.data.model.PurchaseOrderDto
 import com.scxd.gig.app.data.model.PurchaseQueryBody
 import com.scxd.gig.app.data.repository.PurchaseRepository
+import com.scxd.gig.app.data.repository.RepairRepository
 import com.scxd.gig.app.ui.common.PagedState
 import com.scxd.gig.app.ui.common.failed
 import com.scxd.gig.app.ui.common.loadingMore
@@ -25,21 +27,45 @@ import kotlinx.coroutines.launch
  */
 class PurchaseListViewModel(
     private val repository: PurchaseRepository,
-    private val sessionStore: SessionStore
+    private val sessionStore: SessionStore,
+    initialStatus: String? = null,
+    private val repairRepository: RepairRepository
 ) : ViewModel() {
 
     data class UiState(
         val list: PagedState<PurchaseOrderDto> = PagedState(),
+        val filters: PurchaseQueryBody = PurchaseQueryBody(),
+        val people: Map<Long, String> = emptyMap(),
+        val optionsError: String? = null,
         val status: String? = null,
         val keyword: String = "",
         val latestOnly: Boolean = true,
         val mineOnly: Boolean = false
     )
 
-    private val _state = MutableStateFlow(UiState())
+    private val _state = MutableStateFlow(UiState(status = initialStatus))
     val state: StateFlow<UiState> = _state.asStateFlow()
 
-    init {
+    private var generation = 0
+    private var appliedQuery = PurchaseQueryBody()
+
+    fun loadOptions() {
+        val user = sessionStore.user ?: return
+        viewModelScope.launch {
+            val people = if (user.hasPermission(Perm.REPAIR_CANDIDATES)) repairRepository.candidates() else null
+            _state.update { current ->
+                current.copy(
+                    people = people?.getOrNull().orEmpty().mapNotNull { person ->
+                        person.id?.let { it to person.displayLabel }
+                    }.toMap(),
+                    optionsError = (people?.exceptionOrNull())?.let { "候选读取失败：${it.message}" }
+                )
+            }
+        }
+    }
+
+    fun applyFilters(filters: PurchaseQueryBody) {
+        _state.update { it.copy(filters = filters, mineOnly = it.mineOnly && filters.requesterId == null) }
         load(1)
     }
 
@@ -58,7 +84,7 @@ class PurchaseListViewModel(
     }
 
     fun onMineOnlyChange(mineOnly: Boolean) {
-        _state.update { it.copy(mineOnly = mineOnly) }
+        _state.update { it.copy(mineOnly = mineOnly, filters = it.filters.copy(requesterId = null)) }
         load(1)
     }
 
@@ -68,27 +94,26 @@ class PurchaseListViewModel(
 
     fun loadMore() {
         val list = _state.value.list
-        if (!list.hasMore || list.loadingMore) return
+        if (!list.hasMore || list.loading || list.loadingMore) return
         load(list.page + 1)
     }
 
     private fun load(page: Int) {
         val current = _state.value
-        if (page > 1 && current.list.loadingMore) return
+        if (page > 1 && (current.list.loading || current.list.loadingMore)) return
+        val request = ++generation
+        val body = if (page == 1) current.query(sessionStore.user?.userId) else appliedQuery
+        val changed = body != appliedQuery
+        appliedQuery = body
+        _state.update {
+            val list = if (changed) PagedState<PurchaseOrderDto>() else it.list
+            it.copy(list = if (page <= 1) list.refreshing() else list.loadingMore())
+        }
 
         viewModelScope.launch {
-            _state.update {
-                it.copy(list = if (page <= 1) it.list.refreshing() else it.list.loadingMore())
-            }
-
-            val body = PurchaseQueryBody(
-                status = current.status,
-                requesterId = if (current.mineOnly) sessionStore.user?.userId else null,
-                keyword = current.keyword.trim().takeIf { it.isNotEmpty() },
-                latestOnly = current.latestOnly
-            )
-
-            repository.query(body, page, PAGE_SIZE)
+            val response = repository.query(body, page, PAGE_SIZE)
+            if (request != generation) return@launch
+            response
                 .onSuccess { result ->
                     _state.update { it.copy(list = it.list.withPage(result, page)) }
                 }

@@ -1,5 +1,6 @@
 package com.scxd.gig.repair.entity;
 
+import com.scxd.gig.exception.BusinessConflictException;
 import com.scxd.gig.repair.enums.AssignType;
 import com.scxd.gig.repair.enums.RepairObjectType;
 import com.scxd.gig.repair.enums.RepairOrderStatus;
@@ -91,8 +92,23 @@ public class RepairOrder {
     @Column(nullable = false, length = 16)
     private AssignType assignType;
 
-    @Column(nullable = false)
+    /** 交接后至再次派出前允许没有主修。 */
     private Long assigneeId;
+
+    /** 主修当前批次，不指向任何协作批次。 */
+    private Long currentAssignmentId;
+
+    /** 本单当前待处理的责任领导，与原派单人独立。 */
+    private Long currentHandlerId;
+
+    /** 仅业务状态变化时更新，查看详情、转交待办不延后超时点。 */
+    private LocalDateTime statusChangedAt;
+
+    private Integer escalationLevel = 0;
+
+    /** 关联原单，例如复发故障或重复报修。 */
+    @Column(length = 32)
+    private String relatedRepairNo;
 
     @Column(length = 200)
     private String assigneeSnapshot;
@@ -221,6 +237,7 @@ public class RepairOrder {
         order.dispatchedBy = dispatchedBy;
         order.dispatchedSnapshot = dispatchedSnapshot;
         order.status = RepairOrderStatus.WAIT_ACCEPT;
+        order.statusChangedAt = dispatchedAt;
         order.currentRoundNo = 1;
         order.reworkCount = 0;
         order.correctionCount = 0;
@@ -235,7 +252,8 @@ public class RepairOrder {
      * 接单：只记录接受时间，到岗时间仍为空。
      */
     public void accept(LocalDateTime acceptedAt) {
-        this.status = RepairOrderStatus.REPAIRING;
+        this.status = RepairOrderStatus.ACCEPTED;
+        this.statusChangedAt = acceptedAt;
         if (null == this.acceptedAt) {
             this.acceptedAt = acceptedAt;
         }
@@ -285,6 +303,7 @@ public class RepairOrder {
     public void startCorrection(int nextRoundNo, RepairOrderStatus nextStatus) {
         this.currentRoundNo = nextRoundNo;
         this.correctionCount = this.correctionCount + 1;
+        this.doneAt = null;
         this.status = nextStatus;
     }
 
@@ -296,6 +315,47 @@ public class RepairOrder {
         this.voidReason = reason;
         this.voidBy = operatorId;
         this.voidAt = voidAt;
+    }
+
+    /** 关联原单仅在创建或作废时设置，防止修改历史关联。 */
+    public void relate(String originalNo) {
+        if (relatedRepairNo != null && !relatedRepairNo.equals(originalNo)) {
+            throw new BusinessConflictException("已关联其他维修单，不能覆盖");
+        }
+        this.relatedRepairNo = originalNo;
+    }
+
+    /** 绑定新主修批次。原派工时间、原派工人以及首轮接单时间保持不变。 */
+    public void assign(RepairAssignment assignment, String snapshot) {
+        this.currentAssignmentId = assignment.getId();
+        this.assigneeId = assignment.getEmployeeId();
+        this.assigneeSnapshot = snapshot;
+    }
+
+    /** 交接立即解除原人员的写权限，等待主任另派。 */
+    public void release() {
+        this.currentAssignmentId = null;
+        this.assigneeId = null;
+        this.assigneeSnapshot = null;
+    }
+
+    /** 维修员或经办领导发生新的有效状态动作，重新计算本阶段的升级层级。 */
+    public void transition(RepairOrderStatus status, Long handlerId, LocalDateTime now) {
+        this.status = status;
+        this.statusChangedAt = now;
+        this.currentHandlerId = handlerId;
+        this.escalationLevel = 0;
+    }
+
+    /** 超时升级只转交责任，不改变业务状态、验收截止时间及历史轮次。 */
+    public void escalate(Long handlerId) {
+        this.currentHandlerId = handlerId;
+        this.escalationLevel = (escalationLevel == null ? 0 : escalationLevel) + 1;
+    }
+
+    /** 暂无合法接替人时撤销旧经办权，不增加升级层级，也不改变待验收等业务状态。 */
+    public void clearHandler() {
+        this.currentHandlerId = null;
     }
 
     public void touch(Long operatorId, LocalDateTime time) {

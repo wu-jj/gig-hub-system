@@ -1,5 +1,7 @@
 package com.scxd.gig.app.core.network
 
+import com.scxd.gig.app.core.session.AttachmentUploadOwner
+
 import com.scxd.gig.app.data.model.ApiEnvelope
 import com.scxd.gig.app.data.model.AttachmentDto
 import com.scxd.gig.app.data.model.DebugAcceptRequest
@@ -8,6 +10,7 @@ import com.scxd.gig.app.data.model.DebugClaimRequest
 import com.scxd.gig.app.data.model.DebugCorrectionRequest
 import com.scxd.gig.app.data.model.DebugCreateRequest
 import com.scxd.gig.app.data.model.DebugDetailRequest
+import com.scxd.gig.app.data.model.DebugDispatchRequest
 import com.scxd.gig.app.data.model.DebugFeedbackRequest
 import com.scxd.gig.app.data.model.DebugInspectRequest
 import com.scxd.gig.app.data.model.DebugOrderDetailDto
@@ -20,6 +23,7 @@ import com.scxd.gig.app.data.model.DebugVoidRequest
 import com.scxd.gig.app.data.model.EmptyBody
 import com.scxd.gig.app.data.model.FaultTypeDto
 import com.scxd.gig.app.data.model.FixtureAssetDto
+import com.scxd.gig.app.data.model.InspectionHistoryDto
 import com.scxd.gig.app.data.model.InspectionPoolBody
 import com.scxd.gig.app.data.model.InspectionPoolDto
 import com.scxd.gig.app.data.model.LoginRequest
@@ -27,6 +31,7 @@ import com.scxd.gig.app.data.model.MachineDto
 import com.scxd.gig.app.data.model.MessageDto
 import com.scxd.gig.app.data.model.MessageQueryBody
 import com.scxd.gig.app.data.model.MessageReadRequest
+import com.scxd.gig.app.data.model.OrganizationNameDto
 import com.scxd.gig.app.data.model.PageQuery
 import com.scxd.gig.app.data.model.PageResult
 import com.scxd.gig.app.data.model.ProcessDto
@@ -51,12 +56,16 @@ import com.scxd.gig.app.data.model.RepairOrderDto
 import com.scxd.gig.app.data.model.RepairQueryBody
 import com.scxd.gig.app.data.model.RepairRequestConfirmRequest
 import com.scxd.gig.app.data.model.RepairResumeRequest
+import com.scxd.gig.app.data.model.RepairShiftDto
 import com.scxd.gig.app.data.model.RepairVoidRequest
+import com.scxd.gig.app.data.model.RepairWorkflowRequest
 import com.scxd.gig.app.data.model.TodoDto
 import com.scxd.gig.app.data.model.TodoQueryBody
 import com.scxd.gig.app.data.model.UserAccountDto
 import com.scxd.gig.app.data.model.UserResponseDto
 import com.scxd.gig.app.data.model.UserVo
+import com.scxd.gig.app.data.model.WorkbenchGroupsDto
+import com.scxd.gig.app.data.model.WorkbenchOrdersDto
 import okhttp3.MultipartBody
 import okhttp3.RequestBody
 import okhttp3.ResponseBody
@@ -69,13 +78,14 @@ import retrofit2.http.Part
 import retrofit2.http.Path
 import retrofit2.http.Query
 import retrofit2.http.Streaming
+import retrofit2.http.Tag
 
 /**
  * 后端接口声明。
  * 路径与后端控制器一一对应；写动作统一要求 requestId 幂等与 businessVersion 乐观锁。
  * 返回类型统一用 retrofit2.Response，便于按 HTTP 状态码区分 401/403/409。
  */
-interface ApiService {
+interface ApiService : StatisticsApi {
 
     // ------------------------------------------------------------------
     // 认证
@@ -90,12 +100,40 @@ interface ApiService {
     @GET("user/me")
     suspend fun me(): Response<ApiEnvelope<UserResponseDto>>
 
+    @GET("app/inspection/history")
+    suspend fun inspectionHistory(
+        @Query("result") result: String?,
+        @Query("page") page: Int,
+        @Query("size") size: Int
+    ): Response<ApiEnvelope<PageResult<InspectionHistoryDto>>>
+
+    // 主任工作台
+    @GET("app/workbench/orders/groups")
+    suspend fun workbenchGroups(
+        @Query("type") type: String,
+        @Query("status") status: String?,
+        @retrofit2.http.QueryMap filters: Map<String, String>
+    ): Response<ApiEnvelope<WorkbenchGroupsDto>>
+
+    @GET("app/workbench/orders")
+    suspend fun workbenchOrders(
+        @Query("date") date: String,
+        @Query("type") type: String,
+        @Query("status") status: String?,
+        @Query("cursor") cursor: String?,
+        @Query("size") size: Int,
+        @retrofit2.http.QueryMap filters: Map<String, String>
+    ): Response<ApiEnvelope<WorkbenchOrdersDto>>
+
     // ------------------------------------------------------------------
     // 调试线
     // ------------------------------------------------------------------
 
     @POST("debug/order/create")
     suspend fun debugCreate(@Body body: DebugCreateRequest): Response<ApiEnvelope<DebugActionResult>>
+
+    @POST("app/debug-orders/dispatch")
+    suspend fun debugDispatch(@Body body: DebugDispatchRequest): Response<ApiEnvelope<DebugActionResult>>
 
     @POST("debug/order/publish")
     suspend fun debugPublish(@Body body: DebugPublishRequest): Response<ApiEnvelope<DebugActionResult>>
@@ -141,6 +179,23 @@ interface ApiService {
     // ------------------------------------------------------------------
     // 维修线
     // ------------------------------------------------------------------
+
+    /** 按当前主单权限加载改派或协作候选人。 */
+    @GET("repair/workflow/candidates")
+    suspend fun workflowCandidates(
+        @Query("repairNo") repairNo: String,
+        @Query("crossWorkshop") crossWorkshop: Boolean
+    ): Response<ApiEnvelope<List<UserAccountDto>>>
+
+    @GET("workflow/shifts")
+    suspend fun repairShifts(
+        @Query("workshopId") workshopId: Long,
+        @Query("from") from: String,
+        @Query("to") to: String
+    ): Response<ApiEnvelope<List<RepairShiftDto>>>
+
+    @POST("repair/workflow/action")
+    suspend fun repairWorkflow(@Body body: RepairWorkflowRequest): Response<ApiEnvelope<RepairActionResult>>
 
     @POST("repair/order/create")
     suspend fun repairCreate(@Body body: RepairCreateRequest): Response<ApiEnvelope<RepairActionResult>>
@@ -213,6 +268,7 @@ interface ApiService {
     @Multipart
     @POST("attachment/upload")
     suspend fun uploadAttachment(
+        @Tag owner: AttachmentUploadOwner,
         @Part("bizType") bizType: RequestBody,
         @Part("bizNo") bizNo: RequestBody,
         @Part("stage") stage: RequestBody,
@@ -265,6 +321,17 @@ interface ApiService {
     // ------------------------------------------------------------------
     // 基础资料（App 只读，供派单与报修选择）
     // ------------------------------------------------------------------
+
+    @GET("factory")
+    suspend fun factories(): Response<ApiEnvelope<List<OrganizationNameDto>>>
+
+    @GET("workshop")
+    suspend fun workshops(
+        @Query("factoryId") factoryId: Long
+    ): Response<ApiEnvelope<List<OrganizationNameDto>>>
+
+    @GET("line")
+    suspend fun lines(@Query("workshopId") workshopId: Long): Response<ApiEnvelope<List<OrganizationNameDto>>>
 
     @GET("machine")
     suspend fun machines(

@@ -60,6 +60,12 @@ public class BizEvent {
 
     private Long operatorId;
 
+    /** 代记时保留被代理人，实际操作人始终取当前登录身份。 */
+    private Long onBehalfOfId;
+
+    @Column(length = 24)
+    private String actionSource;
+
     @Column(length = 200)
     private String operatorSnapshot;
 
@@ -90,8 +96,11 @@ public class BizEvent {
         event.targetRecord = command.targetRecord();
         event.reason = command.reason();
         event.detail = command.detail();
-        event.operatorId = operator.userId();
-        event.operatorSnapshot = operator.snapshot();
+        event.operatorId = operator == null ? null : operator.userId();
+        event.operatorSnapshot = operator == null ? null : operator.snapshot();
+        event.onBehalfOfId = command.onBehalfOfId();
+        event.actionSource = operator == null ? "SYSTEM"
+                : command.actionSource() == null ? operator.clientType() : command.actionSource();
         event.occurredAt = command.occurredAt() == null ? receivedAt : command.occurredAt();
         event.receivedAt = receivedAt;
         event.requestId = command.requestId();

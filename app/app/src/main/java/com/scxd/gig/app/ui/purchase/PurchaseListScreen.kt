@@ -21,24 +21,34 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.scxd.gig.app.core.constant.Labels
 import com.scxd.gig.app.core.util.TimeUtil
+import com.scxd.gig.app.core.util.snapshotDisplayName
 import com.scxd.gig.app.data.model.PurchaseOrderDto
+import com.scxd.gig.app.data.model.PurchaseQueryBody
 import com.scxd.gig.app.ui.common.EmptyBlock
 import com.scxd.gig.app.ui.common.ErrorBlock
 import com.scxd.gig.app.ui.common.FormTextField
 import com.scxd.gig.app.ui.common.GigTopBar
+import com.scxd.gig.app.ui.common.ListDateGroup
 import com.scxd.gig.app.ui.common.LoadMoreFooter
 import com.scxd.gig.app.ui.common.LoadingBlock
 import com.scxd.gig.app.ui.common.StatusChip
 import com.scxd.gig.app.ui.common.StatusTone
+import com.scxd.gig.app.ui.common.dateGroups
 
 private val STATUS_OPTIONS: List<Pair<String?, String>> = listOf(
     null to "全部",
@@ -54,15 +64,34 @@ private val STATUS_OPTIONS: List<Pair<String?, String>> = listOf(
 fun PurchaseListScreen(
     viewModel: PurchaseListViewModel,
     onBack: () -> Unit,
-    onOpen: (String) -> Unit
+    onOpen: (String) -> Unit,
+    title: String = "采购",
+    allowedStatuses: Set<String>? = null,
+    bottomBar: @Composable () -> Unit = {}
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val list = state.list
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.refresh() }
+
+    var filtering by rememberSaveable { mutableStateOf(false) }
+    var toggled by rememberSaveable(state.filters, state.status) { mutableStateOf(emptyList<String>()) }
+    if (filtering) {
+        PurchaseListFilters(state, { filtering = false }) {
+            viewModel.applyFilters(it)
+            filtering = false
+        }
+    }
 
     Scaffold(
         topBar = {
-            GigTopBar(title = "采购", onBack = onBack, onRefresh = viewModel::refresh)
-        }
+            GigTopBar(title = title, onBack = onBack, onRefresh = viewModel::refresh) {
+                TextButton(onClick = {
+                    filtering = true
+                    viewModel.loadOptions()
+                }) { Text(if (state.filters == PurchaseQueryBody()) "筛选" else "已筛选") }
+            }
+        },
+        bottomBar = bottomBar
     ) { padding ->
         Column(
             modifier = Modifier
@@ -75,7 +104,7 @@ fun PurchaseListScreen(
                     .padding(horizontal = 14.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(STATUS_OPTIONS) { option ->
+                items(STATUS_OPTIONS.filter { allowedStatuses == null || it.first in allowedStatuses }) { option ->
                     FilterChip(
                         selected = state.status == option.first,
                         onClick = { viewModel.onStatusChange(option.first) },
@@ -97,34 +126,37 @@ fun PurchaseListScreen(
                     placeholder = "采购号、组号、维修单号",
                     modifier = Modifier.weight(1f)
                 )
+                TextButton(onClick = viewModel::refresh) { Text("查询") }
             }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "只看最新版本",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.width(6.dp))
-                Switch(
-                    checked = state.latestOnly,
-                    onCheckedChange = viewModel::onLatestOnlyChange
-                )
-                Spacer(Modifier.width(16.dp))
-                Text(
-                    text = "只看我申请的",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.width(6.dp))
-                Switch(
-                    checked = state.mineOnly,
-                    onCheckedChange = viewModel::onMineOnlyChange
-                )
+            if (allowedStatuses == null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "只看最新版本",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Switch(
+                        checked = state.latestOnly,
+                        onCheckedChange = viewModel::onLatestOnlyChange
+                    )
+                    Spacer(Modifier.width(16.dp))
+                    Text(
+                        text = "只看我申请的",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Switch(
+                        checked = state.mineOnly,
+                        onCheckedChange = viewModel::onMineOnlyChange
+                    )
+                }
             }
             Spacer(Modifier.height(8.dp))
 
@@ -139,7 +171,11 @@ fun PurchaseListScreen(
                     contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 24.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(list.items, key = { it.purchaseNo.orEmpty() }) { order ->
+                    dateGroups(
+                        list, toggled, { toggled = it },
+                        group = { ListDateGroup("申请日期", it.groupDate ?: it.submittedAt?.take(10)) },
+                        key = { it.purchaseNo.orEmpty() }
+                    ) { order ->
                         PurchaseOrderCard(order = order, onClick = { order.purchaseNo?.let(onOpen) })
                     }
                     item {
@@ -189,6 +225,14 @@ private fun PurchaseOrderCard(order: PurchaseOrderDto, onClick: () -> Unit) {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            order.approvalAt?.let {
+                Text("审批 ${order.approvalSnapshot.snapshotDisplayName() ?: "-"} · ${TimeUtil.display(it)}",
+                    style = MaterialTheme.typography.bodySmall)
+            }
+            order.arrivedAt?.let {
+                Text("到货 ${TimeUtil.display(it)} · 领用 ${order.receivedAt?.let(TimeUtil::display) ?: "未领用"}",
+                    style = MaterialTheme.typography.bodySmall)
+            }
             if (!order.itemSummary.isNullOrBlank()) {
                 Spacer(Modifier.height(4.dp))
                 Text(
@@ -202,7 +246,7 @@ private fun PurchaseOrderCard(order: PurchaseOrderDto, onClick: () -> Unit) {
             Spacer(Modifier.height(6.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = "申请人 ${order.requesterSnapshot ?: "-"}",
+                    text = "申请人 ${order.requesterSnapshot.snapshotDisplayName() ?: "-"}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f)

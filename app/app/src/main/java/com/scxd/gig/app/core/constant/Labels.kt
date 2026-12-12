@@ -39,9 +39,12 @@ object Labels {
 
     private val REPAIR_STATUS = mapOf(
         "WAIT_ACCEPT" to "待接单",
+        "ACCEPTED" to "已接单",
+        "WAIT_COORDINATION" to "待协调",
+        "WAIT_HANDOVER" to "待交接",
         "REPAIRING" to "维修中",
         "PURCHASING" to "采购中",
-        "WAIT_CONFIRM" to "待确认",
+        "WAIT_CONFIRM" to "待验收",
         "REWORKING" to "返工中",
         "SUCCESS" to "维修成功",
         "VOIDED" to "已作废"
@@ -102,14 +105,23 @@ object Labels {
         "FEEDBACK" to "准备反馈"
     )
 
-    val TODO_TYPE = mapOf(
+    /** 同一通知可能生成站内消息及待办，两处统一用语。 */
+    private val REPAIR_NOTICES = mapOf(
+        "REPAIR_COORDINATE" to "待协调维修",
+        "REPAIR_HANDOVER" to "待处理交接",
+        "REPAIR_ASSIST" to "维修协助",
+        "REPAIR_ESCALATE" to "超时待介入",
+        "REPAIR_HELPER_APPROVAL" to "跨车间协作审批"
+    )
+
+    val TODO_TYPE = REPAIR_NOTICES + mapOf(
         "DEBUG_PREP" to "调试准备待办",
         "DEBUG_ACCEPT" to "调试待接单",
         "DEBUG_FEEDBACK_HANDLE" to "现场反馈待处理",
         "DEBUG_INSPECT_CLAIM" to "待检可领取",
         "DEBUG_INSPECT_JUDGE" to "待检待判定",
         "REPAIR_ACCEPT" to "维修待接单",
-        "REPAIR_CONFIRM" to "维修待确认",
+        "REPAIR_CONFIRM" to "维修待验收",
         "PURCHASE_APPROVAL" to "采购待审批",
         "PURCHASE_RECEIVE" to "采购待领用"
     )
@@ -120,15 +132,16 @@ object Labels {
         "INVALID" to "已失效"
     )
 
-    val MESSAGE_TYPE = mapOf(
+    val MESSAGE_TYPE = REPAIR_NOTICES + mapOf(
+        "REPAIR_RECEIPT_REMINDER" to "维修接单提醒",
         "DEBUG_DISPATCH" to "调试派单",
         "DEBUG_UNQUALIFIED" to "调试不合格",
         "DEBUG_WAIT_INSPECT" to "调试待检",
         "DEBUG_PREP_SHORTAGE" to "现场准备不足",
         "DEBUG_RESULT_COPY" to "调试结果抄送",
         "REPAIR_DISPATCH" to "维修派工",
-        "REPAIR_CONFIRM_REQUEST" to "维修请求到场",
-        "REPAIR_CONFIRM_RESULT" to "维修确认结果",
+        "REPAIR_CONFIRM_REQUEST" to "维修待验收",
+        "REPAIR_CONFIRM_RESULT" to "维修验收结果",
         "PURCHASE_APPLY" to "采购申请",
         "PURCHASE_APPROVAL_RESULT" to "采购审批结果",
         "PURCHASE_ARRIVED" to "采购到货",
@@ -153,6 +166,7 @@ object Labels {
 
     private val AUDIT_ACTION = mapOf(
         "CREATE" to "保存待准备",
+        "CREATE_AND_PUBLISH" to "新建并派发",
         "PUBLISH" to "确认准备并派发",
         "REISSUE" to "处理反馈并原单重派",
         "ACCEPT" to "接单",
@@ -171,9 +185,34 @@ object Labels {
         "RECEIVE" to "确认领用",
         "WAIT_START" to "待料开始",
         "WAIT_END" to "待料结束",
-        "REQUEST_CONFIRM" to "请求主任到场",
-        "CONFIRM" to "主任确认",
-        "RESUME" to "待料恢复维修",
+        "REQUEST_CONFIRM" to "维修完成，提交验收",
+        "CONFIRM" to "维修验收",
+        "START" to "开始维修",
+        "DECLINE" to "已收到，无法承接",
+        "ASSIST" to "申请协助",
+        "HANDOVER" to "发起交接",
+        "REASSIGN" to "重新派工",
+        "ADD_HELPER" to "安排协作",
+        "ACCEPT_HELPER" to "确认协作",
+        "END_HELPER" to "结束协作",
+        "RESOLVE_HELPER" to "协作异常已处理",
+        "APPROVE_HELPER" to "同意跨车间协作",
+        "REJECT_HELPER" to "驳回跨车间协作",
+        "HELPER_INVALID" to "人员变动，协作申请失效",
+        "PROXY_START" to "代登记处理中",
+        "TAKE_OVER" to "上级接管",
+        "CORRECT" to "误验收纠错",
+        "TIMEOUT" to "超时提醒",
+        "ESCALATE" to "超时上报",
+        "RESUME" to "恢复处理",
+        "BEFORE_SHIFT" to "班前提醒",
+        "RECEIPT_REMINDER" to "接单提醒",
+        "RECEIPT_TIMEOUT" to "未回应，转主任核实",
+        "HANDOVER_REMINDER" to "下班前提醒",
+        "SHIFT_END" to "下班自动交接",
+        "MISSING_SHIFT" to "提醒补录班次",
+        "CONFIRM_TIMEOUT" to "验收超时督办",
+        "EXCEPTION_TIMEOUT" to "异常超时督办",
         "UPLOAD" to "附件上传"
     )
 
@@ -199,7 +238,8 @@ object Labels {
     fun messageType(value: String?): String = label(MESSAGE_TYPE, value)
     fun auditBusinessType(value: String?): String = label(AUDIT_BUSINESS_TYPE, value)
     fun pushStatus(value: String?): String = label(PUSH_STATUS, value)
-    fun auditAction(value: String?): String = label(AUDIT_ACTION, value)
+    fun auditAction(value: String?, businessType: String? = null): String =
+        if (value == "CREATE" && businessType == "REPAIR") "报修派工" else label(AUDIT_ACTION, value)
 
     /** 事件时间线上的状态变化：依次按调试、维修、采购三套状态翻译。 */
     fun stateLabel(value: String?): String {

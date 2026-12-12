@@ -24,6 +24,17 @@ object Routes {
     fun debugDetail(orderNo: String): String = "debug/detail/${Uri.encode(orderNo)}"
 
     const val INSPECTION_POOL = "inspection/pool"
+    const val INSPECTION_HISTORY = "inspection/history"
+    const val DEBUG_INBOX = "debug/inbox"
+    const val DEBUG_ASSIGNED = "debug/assigned"
+    const val REPAIR_INBOX = "repair/inbox"
+    const val REPAIR_ASSIGNED = "repair/assigned"
+    const val PURCHASE_APPROVALS = "purchase/approvals"
+    const val PURCHASE_FOLLOW = "purchase/follow"
+    const val DIRECTOR_TODOS = "todos/director"
+    const val DIRECTOR_STATISTICS = "statistics/director"
+    const val STATISTICS_PATTERN = "statistics/{type}"
+    fun statistics(type: String): String = "statistics/$type"
 
     // 维修线
     const val REPAIR_LIST = "repair/list"

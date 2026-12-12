@@ -514,7 +514,8 @@ fun ActionBar(
 fun ButtonGrid(
     buttons: List<Pair<String, () -> Unit>>,
     enabled: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    disabledLabels: Set<String> = emptySet()
 ) {
     Column(
         modifier = modifier,
@@ -525,7 +526,7 @@ fun ButtonGrid(
                 row.forEach { (label, onClick) ->
                     OutlinedButton(
                         onClick = onClick,
-                        enabled = enabled,
+                        enabled = enabled && label !in disabledLabels,
                         modifier = Modifier.weight(1f)
                     ) { Text(label) }
                 }

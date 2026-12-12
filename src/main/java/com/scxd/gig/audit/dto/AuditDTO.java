@@ -39,7 +39,11 @@ public record AuditDTO(
         @Schema(description = "客户端请求标识")
         String requestId,
         @Schema(description = "动作产生的新单号或新轮次")
-        String newBizNo
+        String newBizNo,
+        @Schema(description = "代记所对应的实际工作人员")
+        Long onBehalfOfId,
+        @Schema(description = "操作来源，系统任务记为 SYSTEM")
+        String actionSource
 ) {
 
     public static AuditDTO of(BizEvent event) {
@@ -58,7 +62,9 @@ public record AuditDTO(
                 event.getOccurredAt(),
                 event.getReceivedAt(),
                 event.getRequestId(),
-                event.getNewBizNo()
+                event.getNewBizNo(),
+                event.getOnBehalfOfId(),
+                event.getActionSource()
         );
     }
 }

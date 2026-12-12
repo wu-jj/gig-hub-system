@@ -24,10 +24,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.scxd.gig.app.core.constant.Labels
 import com.scxd.gig.app.core.util.TimeUtil
 import com.scxd.gig.app.data.model.TodoDto
+import com.scxd.gig.app.data.repository.awaitingReceipt
 import com.scxd.gig.app.ui.common.EmptyBlock
 import com.scxd.gig.app.ui.common.ErrorBlock
 import com.scxd.gig.app.ui.common.GigTopBar
@@ -52,15 +55,18 @@ private val TYPE_OPTIONS: List<Pair<String?, String>> =
 fun TodoListScreen(
     viewModel: TodoListViewModel,
     onBack: () -> Unit,
-    onOpen: (String?, String?) -> Unit
+    onOpen: (String?, String?) -> Unit,
+    bottomBar: @Composable () -> Unit = {}
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val list = state.list
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.refresh() }
 
     Scaffold(
         topBar = {
             GigTopBar(title = "我的待办", onBack = onBack, onRefresh = viewModel::refresh)
-        }
+        },
+        bottomBar = bottomBar
     ) { padding ->
         Column(
             modifier = Modifier
@@ -98,7 +104,7 @@ fun TodoListScreen(
             Spacer(Modifier.height(8.dp))
 
             NoticeBanner(
-                text = "待办由业务动作推进：打开单据做完对应动作后服务端才会把它置为已处理，这里不能手动完成。",
+                text = "查看消息或打开工单不会自动接单，请在工单详情中办理。",
                 tone = Tone.NEUTRAL,
                 modifier = Modifier.padding(horizontal = 14.dp)
             )
@@ -140,7 +146,7 @@ private fun TodoCard(todo: TodoDto, onClick: () -> Unit) {
             .fillMaxWidth()
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surface,
+        color = if (todo.awaitingReceipt) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surface,
         tonalElevation = 1.dp
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
@@ -151,8 +157,8 @@ private fun TodoCard(todo: TodoDto, onClick: () -> Unit) {
                     modifier = Modifier.weight(1f)
                 )
                 StatusChip(
-                    text = Labels.todoStatus(todo.status),
-                    tone = StatusTone.of(todo.status)
+                    text = if (todo.awaitingReceipt) "待接单" else Labels.todoStatus(todo.status),
+                    tone = if (todo.awaitingReceipt) Tone.DANGER else StatusTone.of(todo.status)
                 )
             }
             Spacer(Modifier.height(6.dp))

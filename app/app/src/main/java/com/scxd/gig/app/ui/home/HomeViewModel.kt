@@ -3,6 +3,9 @@ package com.scxd.gig.app.ui.home
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.scxd.gig.app.core.constant.Perm
+import com.scxd.gig.app.core.constant.Roles
+import com.scxd.gig.app.data.model.PurchaseQueryBody
+import com.scxd.gig.app.data.repository.PurchaseRepository
 import com.scxd.gig.app.core.session.SessionStore
 import com.scxd.gig.app.data.model.TodoQueryBody
 import com.scxd.gig.app.data.model.UserVo
@@ -23,13 +26,15 @@ import kotlinx.coroutines.launch
 class HomeViewModel(
     private val sessionStore: SessionStore,
     private val notificationRepository: NotificationRepository,
-    private val attachmentRepository: AttachmentRepository
+    private val attachmentRepository: AttachmentRepository,
+    private val purchaseRepository: PurchaseRepository? = null
 ) : ViewModel() {
 
     data class UiState(
         val user: UserVo? = null,
         val unreadMessages: Long = 0,
         val pendingTodos: Long = 0,
+        val directorReviewTodos: Long = 0,
         val pendingPhotos: Int = 0,
         val refreshing: Boolean = false,
         val error: String? = null
@@ -48,8 +53,14 @@ class HomeViewModel(
         refresh()
     }
 
+    /** 自动检查已返回总数，不另发一次计数请求。 */
+    fun applyCounts(unread: Long?, pending: Long?) {
+        _state.update { it.copy(unreadMessages = unread ?: it.unreadMessages, pendingTodos = pending ?: it.pendingTodos) }
+    }
+
     fun refresh() {
         val user = sessionStore.user ?: return
+        if (_state.value.refreshing) return
         viewModelScope.launch {
             _state.update { it.copy(user = user, refreshing = true, error = null) }
 
@@ -67,6 +78,21 @@ class HomeViewModel(
                     .onFailure { if (failure == null) failure = it.message }
             }
 
+            if (user.hasRole(Roles.WORKSHOP_DIRECTOR)) {
+                var reviewTodos = 0L
+                if (user.hasPermission(Perm.PURCHASE_QUERY)) {
+                    purchaseRepository?.query(PurchaseQueryBody(status = "PENDING_APPROVAL", latestOnly = true), 1, 1)
+                        ?.onSuccess { reviewTodos += it.totalElements }
+                        ?.onFailure { if (failure == null) failure = it.message }
+                }
+                // 以分派到本人的待办为准；改派、接管和交接都可能改变当前负责的主任。
+                if (user.hasPermission(Perm.TODO_QUERY)) {
+                    notificationRepository.todos(TodoQueryBody(status = TODO_PENDING, bizType = "REPAIR"), 1, 1)
+                        .onSuccess { reviewTodos += it.totalElements }
+                        .onFailure { if (failure == null) failure = it.message }
+                }
+                _state.update { it.copy(directorReviewTodos = reviewTodos) }
+            }
             _state.update { it.copy(refreshing = false, error = failure) }
         }
     }

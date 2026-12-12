@@ -45,8 +45,12 @@ public interface DebugOrderRepository extends JpaRepository<DebugOrder, Long>, J
                 predicates.add(builder.equal(root.get("currentAssigneeId"), assigneeId));
             }
             if (null != command) {
+                DebugSnapshotFilter.add(predicates, builder, root, command.product(), command.process(), command.machine());
                 if (StringUtils.hasText(command.status())) {
                     predicates.add(builder.equal(root.get("status"), DebugOrderStatus.of(command.status())));
+                }
+                if (Boolean.TRUE.equals(command.excludeWaitAccept())) {
+                    predicates.add(builder.notEqual(root.get("status"), DebugOrderStatus.WAIT_ACCEPT));
                 }
                 if (StringUtils.hasText(command.preparationStatus())) {
                     predicates.add(builder.equal(root.get("preparationStatus"),

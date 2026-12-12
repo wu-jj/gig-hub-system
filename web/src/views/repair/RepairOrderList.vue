@@ -71,6 +71,12 @@
             <StatusTag :map="REPAIR_STATUS" :value="row.status" />
           </template>
         </el-table-column>
+        <el-table-column label="督办" width="105">
+          <template #default="{ row }">
+            <el-tag v-if="row.escalationLevel" type="warning">已升级 {{ row.escalationLevel }} 级</el-tag>
+            <span v-else>—</span>
+          </template>
+        </el-table-column>
         <el-table-column label="对象" width="90">
           <template #default="{ row }">{{ labelOf(REPAIR_OBJECT_TYPE, row.objectType) }}</template>
         </el-table-column>
@@ -92,7 +98,7 @@
           <template #default="{ row }">{{ labelOf(ASSIGN_TYPE, row.assignType) }}</template>
         </el-table-column>
         <el-table-column prop="assigneeSnapshot" label="被派维修员" min-width="150">
-          <template #default="{ row }">{{ row.assigneeSnapshot || '-' }}</template>
+          <template #default="{ row }">{{ personName(row.assigneeSnapshot) }}</template>
         </el-table-column>
         <el-table-column prop="currentRoundNo" label="轮次" width="70" />
         <el-table-column prop="reworkCount" label="返工" width="70" />
@@ -200,6 +206,12 @@
             />
           </el-select>
         </el-form-item>
+        <el-form-item v-if="createForm.assignType === 'DESIGNATED' && createForm.assigneeId && auth.has(PERM.SHIFT_QUERY)" label="目标班次">
+          <RepairShiftSelect v-model="createForm.scheduleId" :employee-id="createForm.assigneeId" :workshop-id="auth.workshopId" />
+        </el-form-item>
+        <el-form-item label="关联原单">
+          <el-input v-model.trim="createForm.relatedRepairNo" maxlength="32" placeholder="同一设备故障复发时填写原结单号" />
+        </el-form-item>
         <el-form-item label="备注">
           <el-input v-model="createForm.remark" maxlength="500" placeholder="可不填" />
         </el-form-item>
@@ -231,8 +243,9 @@ import { createRepairOrder, queryRepairOrders, repairCandidates } from '@/api/re
 import { listFixtures, listMachines } from '@/api/organization'
 import { listFaultTypes } from '@/api/catalog'
 import { emptyPage } from '@/api/http'
-import { newRequestId } from '@/utils/request-id'
-import { formatDateTime } from '@/utils/format'
+import { requestForForm } from '@/utils/request-id'
+import RepairShiftSelect from './RepairShiftSelect.vue'
+import { formatDateTime, personName } from '@/utils/format'
 import StatusTag from '@/components/StatusTag.vue'
 
 const auth = useAuthStore()
@@ -257,6 +270,7 @@ const fixtures = ref([])
 const faultTypes = ref([])
 const candidates = ref([])
 
+let createRequest
 const createVisible = ref(false)
 const createFormRef = ref()
 const createForm = reactive({
@@ -270,6 +284,8 @@ const createForm = reactive({
   expectedAt: '',
   assignType: 'DESIGNATED',
   assigneeId: null,
+  scheduleId: null,
+  relatedRepairNo: '',
   remark: ''
 })
 
@@ -380,7 +396,10 @@ async function openCreate() {
   createForm.urgency = 'NORMAL'
   createForm.expectedAt = ''
   createForm.assignType = 'DESIGNATED'
+  createRequest = requestForForm('REPCREATE')
   createForm.assigneeId = null
+  createForm.scheduleId = null
+  createForm.relatedRepairNo = ''
   createForm.remark = ''
   if (auth.has(PERM.REPAIR_CANDIDATES)) {
     candidates.value = (await repairCandidates().catch(() => [])) ?? []
@@ -396,8 +415,7 @@ async function submitCreate() {
   const isEquipment = createForm.objectType === 'EQUIPMENT'
   saving.value = true
   try {
-    const result = await createRepairOrder({
-      requestId: newRequestId('REP'),
+    const result = await createRepairOrder(createRequest({
       objectType: createForm.objectType,
       machineId: isEquipment ? createForm.machineId : undefined,
       fixtureAssetId: isEquipment ? undefined : createForm.fixtureAssetId,
@@ -408,8 +426,10 @@ async function submitCreate() {
       expectedAt: createForm.expectedAt || undefined,
       assignType: createForm.assignType,
       assigneeId: createForm.assignType === 'DESIGNATED' ? createForm.assigneeId : undefined,
+      scheduleId: createForm.assignType === 'DESIGNATED' ? createForm.scheduleId || undefined : undefined,
+      relatedRepairNo: createForm.relatedRepairNo || undefined,
       remark: createForm.remark.trim() || undefined
-    })
+    }))
     ElMessage.success(`已报修派工：${result?.repairNo ?? ''}`)
     createVisible.value = false
     await reload()

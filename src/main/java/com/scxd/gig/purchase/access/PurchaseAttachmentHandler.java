@@ -54,8 +54,8 @@ public class PurchaseAttachmentHandler implements AttachmentBizHandler {
             if (PurchaseOrderStatus.PENDING_APPROVAL != order.getStatus()) {
                 throw new BusinessConflictException("仅待审批版本可上传采购申请佐证");
             }
-            if (!Objects.equals(order.getRequesterId(), operator.userId())) {
-                throw new ForbiddenException("只有申请维修员可以上传本版本采购申请佐证");
+            if (!Objects.equals(order.getCurrentReceiverId(), operator.userId())) {
+                throw new ForbiddenException("只有当前领用责任人可以上传本版本采购申请佐证");
             }
             return;
         }

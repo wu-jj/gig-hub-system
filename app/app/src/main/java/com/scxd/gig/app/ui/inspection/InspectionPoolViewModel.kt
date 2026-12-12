@@ -6,6 +6,7 @@ import com.scxd.gig.app.core.network.ApiException
 import com.scxd.gig.app.core.session.SessionStore
 import com.scxd.gig.app.core.util.Ids
 import com.scxd.gig.app.data.model.DebugClaimRequest
+import com.scxd.gig.app.data.model.DebugOrderDetailDto
 import com.scxd.gig.app.data.model.InspectionPoolBody
 import com.scxd.gig.app.data.model.InspectionPoolDto
 import com.scxd.gig.app.data.repository.DebugRepository
@@ -24,8 +25,7 @@ import kotlinx.coroutines.launch
 /**
  * 本车间待检池。
  *
- * 池内条目不带 businessVersion，领取前必须先查详情取当前版本，
- * 否则乐观锁无从校验；领取成功后切到"我已领取"，便于立刻进入判定。
+ * 池内条目不带 businessVersion，领取前先取详情校验所选轮次，再使用该轮次和版本提交领取。
  */
 class InspectionPoolViewModel(
     private val repository: DebugRepository,
@@ -34,6 +34,7 @@ class InspectionPoolViewModel(
 
     data class UiState(
         val list: PagedState<InspectionPoolDto> = PagedState(),
+        val filters: InspectionPoolBody = InspectionPoolBody(),
         val claimState: String = CLAIM_UNCLAIMED,
         val claimingOrderNo: String? = null,
         val message: String? = null,
@@ -44,6 +45,7 @@ class InspectionPoolViewModel(
     val state: StateFlow<UiState> = _state.asStateFlow()
 
     private val requestIds = mutableMapOf<String, String>()
+    private var queryGeneration = 0
 
     val currentUserId: Long? get() = sessionStore.user?.userId
 
@@ -52,7 +54,13 @@ class InspectionPoolViewModel(
     }
 
     fun onClaimStateChange(claimState: String) {
-        _state.update { it.copy(claimState = claimState) }
+        if (_state.value.claimState == claimState) return
+        _state.update { it.copy(claimState = claimState, list = PagedState()) }
+        load(1)
+    }
+
+    fun applyFilters(filters: InspectionPoolBody) {
+        _state.update { it.copy(filters = filters, list = PagedState()) }
         load(1)
     }
 
@@ -64,18 +72,18 @@ class InspectionPoolViewModel(
 
     fun loadMore() {
         val list = _state.value.list
-        if (!list.hasMore || list.loadingMore) return
+        if (!list.hasMore || list.loadingMore || list.loading) return
         load(list.page + 1)
     }
 
-    /** 领取待检：先取详情里的版本与轮次，再提交领取。 */
+    /** 保留用户点中的轮次。详情若已进入新轮次，刷新池并由用户重新选择。 */
     fun claim(item: InspectionPoolDto) {
         val orderNo = item.orderNo ?: return
+        val roundNo = item.roundNo ?: return
         if (_state.value.claimingOrderNo != null) return
 
+        _state.update { it.copy(claimingOrderNo = orderNo, message = null) }
         viewModelScope.launch {
-            _state.update { it.copy(claimingOrderNo = orderNo, message = null) }
-
             val detailResult = repository.detail(orderNo)
             val detail = detailResult.getOrNull()
             if (detail == null) {
@@ -83,15 +91,14 @@ class InspectionPoolViewModel(
                 return@launch
             }
 
-            val order = detail.order
-            val version = order?.businessVersion
-            val roundNo = order?.currentRoundNo ?: item.roundNo
-            if (version == null || roundNo == null) {
-                fail("单据信息不完整，请刷新后重试")
+            val version = item.claimVersion(detail)
+            if (version == null) {
+                fail("该送检轮次已更新，请在刷新后的待检池重新选择")
+                load(1)
                 return@launch
             }
 
-            val idKey = "claim-$orderNo-$version"
+            val idKey = "claim-$orderNo-$roundNo-$version"
             val requestId = requestIds.getOrPut(idKey) { Ids.requestId() }
 
             repository.claim(DebugClaimRequest(requestId, orderNo, roundNo, version)).fold(
@@ -101,6 +108,7 @@ class InspectionPoolViewModel(
                         it.copy(
                             claimingOrderNo = null,
                             claimState = CLAIM_MINE,
+                            list = PagedState(),
                             message = "已领取，请进入单据完成判定",
                             messageTone = Tone.SUCCESS
                         )
@@ -109,8 +117,10 @@ class InspectionPoolViewModel(
                 },
                 onFailure = { error ->
                     // 版本冲突说明单据已被他人改动，重试同一 requestId 没有意义。
-                    if ((error as? ApiException)?.needsRefresh == true) requestIds.remove(idKey)
+                    val needsRefresh = (error as? ApiException)?.needsRefresh == true
+                    if (needsRefresh) requestIds.remove(idKey)
                     fail(error.message ?: "领取失败")
+                    if (needsRefresh) load(1)
                 }
             )
         }
@@ -122,16 +132,17 @@ class InspectionPoolViewModel(
 
     private fun load(page: Int) {
         val current = _state.value
-        if (page > 1 && current.list.loadingMore) return
+        if (page > 1 && (current.list.loadingMore || current.list.loading)) return
+        val generation = if (page <= 1) ++queryGeneration else queryGeneration
 
+        _state.update {
+            it.copy(list = if (page <= 1) it.list.refreshing() else it.list.loadingMore())
+        }
         viewModelScope.launch {
-            _state.update {
-                it.copy(list = if (page <= 1) it.list.refreshing() else it.list.loadingMore())
-            }
-
-            val body = InspectionPoolBody(claimState = current.claimState)
-
-            repository.inspectionPool(body, page, PAGE_SIZE)
+            val body = current.query()
+            val result = repository.inspectionPool(body, page, PAGE_SIZE)
+            if (generation != queryGeneration) return@launch
+            result
                 .onSuccess { result ->
                     _state.update { it.copy(list = it.list.withPage(result, page)) }
                 }
@@ -150,3 +161,17 @@ class InspectionPoolViewModel(
         private const val PAGE_SIZE = 20
     }
 }
+
+/** 详情必须仍与待检池的同一轮次、批次和未领取状态对应。 */
+internal fun InspectionPoolDto.claimVersion(detail: DebugOrderDetailDto): Int? {
+    val order = detail.order ?: return null
+    if (orderNo != order.orderNo || roundNo == null ||
+        order.currentRoundNo != roundNo || order.status != "WAIT_INSPECT"
+    ) return null
+
+    val round = detail.rounds.firstOrNull { it.roundNo == roundNo } ?: return null
+    if (round.dispatchNo != dispatchNo || round.claimedBy != null || round.submittedAt == null) return null
+    return order.businessVersion
+}
+
+internal fun InspectionPoolViewModel.UiState.query() = filters.copy(claimState = claimState)

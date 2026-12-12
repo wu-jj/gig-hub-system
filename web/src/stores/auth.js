@@ -21,7 +21,7 @@ export const useAuthStore = defineStore('auth', {
     unreadCount: 0
   }),
   getters: {
-    isLogged: (state) => !!getSessionId() && !!state.user,
+    isLogged: (state) => !!state.user && !!getSessionId(),
     permissionCodes: (state) => state.user?.permissionCodes ?? [],
     roles: (state) => state.user?.roles ?? [],
     userId: (state) => state.user?.userId ?? null,
