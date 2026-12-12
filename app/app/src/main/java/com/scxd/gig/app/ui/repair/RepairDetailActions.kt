@@ -114,3 +114,31 @@ internal fun repairActions(detail: RepairOrderDetailDto, user: UserVo?): RepairA
         originals = originals
     )
 }
+
+/** 固定操作区只挑选已授权的主要动作，未选中的动作继续在单内办理。 */
+internal val RepairActions.primary: RepairAction?
+    get() = actions.firstOrNull {
+        it in setOf(RepairAction.ACCEPT, RepairAction.ACCEPT_HELPER, RepairAction.START,
+            RepairAction.REQUEST_CONFIRM, RepairAction.CONFIRM)
+    }
+
+/** 到岗和完工由本轮照片确定；手动开工或代登记不代表已经拍到岗照。 */
+internal fun RepairOrderDetailDto.repairStep(): Int {
+    val ticket = order ?: return -1
+    return when (ticket.status) {
+        "WAIT_ACCEPT" -> 0
+        "ACCEPTED", "REWORKING" -> 1
+        "REPAIRING", "PURCHASING", "WAIT_HANDOVER", "WAIT_COORDINATION" -> {
+            val missing = missingRepairPhotos(attachments, ticket.currentRoundNo)
+            when {
+                missing.isEmpty() -> 3
+                "到岗照" !in missing -> 2
+                ticket.acceptedAt != null || ticket.status == "REPAIRING" -> 1
+                else -> 0
+            }
+        }
+        "WAIT_CONFIRM" -> 4
+        "SUCCESS" -> 5
+        else -> -1
+    }
+}

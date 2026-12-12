@@ -117,7 +117,10 @@ data class RepairTimingDto(
     val openWaitMinutes: Long? = null,
     val hasOpenWait: Boolean = false,
     val cycleMinutes: Long? = null,
-    val downtimeMinutes: Long? = null
+    val downtimeMinutes: Long? = null,
+    /** 旧版接口无异常字段，仍可用轮次和独立起止时间识别倒置。 */
+    val abnormal: Boolean = false,
+    val anomalies: List<String> = emptyList()
 )
 
 /** 维修线写动作结果。 */

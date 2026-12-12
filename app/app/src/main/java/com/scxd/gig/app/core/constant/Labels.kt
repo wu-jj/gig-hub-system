@@ -213,6 +213,7 @@ object Labels {
         "MISSING_SHIFT" to "提醒补录班次",
         "CONFIRM_TIMEOUT" to "验收超时督办",
         "EXCEPTION_TIMEOUT" to "异常超时督办",
+        "WORKFLOW_RULE_SAVE" to "维护车间流程规则",
         "UPLOAD" to "附件上传"
     )
 

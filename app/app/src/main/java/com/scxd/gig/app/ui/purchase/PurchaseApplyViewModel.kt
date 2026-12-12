@@ -3,7 +3,7 @@ package com.scxd.gig.app.ui.purchase
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.scxd.gig.app.core.network.ApiException
-import com.scxd.gig.app.core.util.Ids
+import com.scxd.gig.app.core.util.PendingRequestIds
 import com.scxd.gig.app.data.model.PurchaseApplyRequest
 import com.scxd.gig.app.data.model.PurchaseItemRequest
 import com.scxd.gig.app.data.repository.PurchaseRepository
@@ -64,7 +64,7 @@ class PurchaseApplyViewModel(
     val isResubmit: Boolean get() = !previousPurchaseNo.isNullOrBlank()
 
     /** 同一意图重试复用同一个 requestId，成功后作废。 */
-    private var requestId: String? = null
+    private val pending = PendingRequestIds<PurchaseApplyRequest>()
 
     fun onItemChange(index: Int, transform: (ItemDraft) -> ItemDraft) {
         _state.update { current ->
@@ -99,9 +99,8 @@ class PurchaseApplyViewModel(
         viewModelScope.launch {
             _state.update { it.copy(submitting = true, message = null) }
 
-            val id = requestId ?: Ids.requestId().also { requestId = it }
             val request = PurchaseApplyRequest(
-                requestId = id,
+                requestId = "",
                 repairNo = repairNo,
                 roundNo = roundNo,
                 previousPurchaseNo = previousPurchaseNo,
@@ -117,9 +116,9 @@ class PurchaseApplyViewModel(
                 remark = current.remark.trim().takeIf { it.isNotEmpty() }
             )
 
-            repository.apply(request).fold(
+            repository.apply(request.copy(requestId = pending.forCommand(request))).fold(
                 onSuccess = { result ->
-                    requestId = null
+                    pending.clear()
                     _state.update {
                         it.copy(
                             submitting = false,
@@ -135,7 +134,7 @@ class PurchaseApplyViewModel(
                 },
                 onFailure = { error ->
                     // 轮次或状态已变更时旧请求不再适用，换新的 requestId 再提交。
-                    if ((error as? ApiException)?.needsRefresh == true) requestId = null
+                    if ((error as? ApiException)?.needsRefresh == true) pending.clear()
                     _state.update {
                         it.copy(
                             submitting = false,

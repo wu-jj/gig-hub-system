@@ -88,3 +88,13 @@ internal fun missingDebugPhotos(detail: DebugOrderDetailDto): List<String> {
 private fun DebugOrderDetailDto.confirmedDebugPhotos() = attachments.filter {
     it.bizType == "DEBUG" && it.syncStatus == "CONFIRMED"
 }
+
+/** 调试接单即进入作业，返工也回到作业节点。未识别或作废的状态不虚构办理进度。 */
+internal fun debugStep(status: String?): Int = when (status) {
+    "PENDING_PREP" -> 0
+    "WAIT_ACCEPT" -> 1
+    "DEBUGGING", "REWORKING" -> 3
+    "WAIT_INSPECT" -> 4
+    "QUALIFIED" -> 5
+    else -> -1
+}

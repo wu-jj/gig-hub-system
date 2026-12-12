@@ -2,10 +2,7 @@ package com.scxd.gig.app.ui.repair
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Button
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -13,7 +10,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.scxd.gig.app.core.constant.Labels
@@ -21,6 +17,7 @@ import com.scxd.gig.app.core.util.TimeUtil
 import com.scxd.gig.app.core.util.snapshotDisplayName
 import com.scxd.gig.app.data.model.RepairOrderDetailDto
 import com.scxd.gig.app.data.model.UserVo
+import com.scxd.gig.app.ui.common.ActionBar
 import com.scxd.gig.app.ui.common.ButtonGrid
 import com.scxd.gig.app.ui.common.LabeledValue
 import com.scxd.gig.app.ui.common.NoticeBanner
@@ -28,6 +25,10 @@ import com.scxd.gig.app.ui.common.SectionCard
 import com.scxd.gig.app.ui.common.StatusChip
 import com.scxd.gig.app.ui.common.StatusTone
 import com.scxd.gig.app.ui.common.Tone
+import com.scxd.gig.app.ui.debug.OrderFacts
+import com.scxd.gig.app.ui.debug.OrderProgress
+import com.scxd.gig.app.ui.debug.OrderTitle
+import com.scxd.gig.app.ui.debug.rememberOrderLocation
 
 /**
  * 当前动作紧随设备和故障，维修员无需翻过工时、历史照片和流水。
@@ -39,40 +40,39 @@ internal fun RepairActionPanel(
     actions: RepairActions,
     user: UserVo?,
     enabled: Boolean,
-    viewModel: RepairDetailViewModel,
-    onArrival: () -> Unit,
-    onCompletion: () -> Unit
+    viewModel: RepairDetailViewModel
 ) {
     val order = detail.order ?: return
     val current = detail.currentMain
     val focus = detail.focusAssignment(user?.userId)
     val helpers = detail.helpers.filter { it.status == "ACTIVE" }
-    val missing = missingRepairPhotos(detail.attachments, order.currentRoundNo)
+    val location = rememberOrderLocation()
     var decision by remember(order.businessVersion) { mutableStateOf<RepairAction?>(null) }
 
     fun perform(action: RepairAction) {
-        when {
-            action == RepairAction.ACCEPT -> viewModel.accept()
-            action == RepairAction.REQUEST_CONFIRM -> viewModel.requestConfirm(null)
-            actions.isDirect(action) -> viewModel.workflow(action)
-            else -> decision = action
-        }
+        if (actions.isDirect(action)) viewModel.workflow(action) else decision = action
     }
 
     SectionCard {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-                text = order.repairNo.orEmpty(),
-                style = MaterialTheme.typography.titleSmall,
-                modifier = Modifier.weight(1f)
-            )
-            if (order.urgency == "URGENT") StatusChip("紧急", Tone.DANGER)
-            StatusChip(Labels.repairStatus(order.status), StatusTone.of(order.status))
-        }
-        LabeledValue("报修对象", listOfNotNull(order.objectName ?: order.machineName, order.machineCode)
-            .distinct().joinToString(" · "))
+        val fixture = order.objectType == "FIXTURE"
+        val number = if (fixture) order.objectCode else order.machineCode
+        OrderTitle(order.repairNo, number ?: order.objectName ?: "维修单",
+            listOfNotNull(order.faultType, Labels.repairObjectType(order.objectType), order.objectName ?: order.machineName)
+                .joinToString(" · "),
+            Labels.repairStatus(order.status), StatusTone.of(order.status))
+        OrderProgress(listOf("报修", "接单", "到岗", "完工", "确认", "成功"), detail.repairStep())
+        if (order.urgency == "URGENT") StatusChip("紧急", Tone.DANGER)
         LabeledValue("故障说明", order.faultDescription)
-        LabeledValue("主修人", current?.displayLabel ?: order.assigneeSnapshot.snapshotDisplayName() ?: "待改派")
+        OrderFacts(
+            "工厂" to location.factoryLabel(order.factoryId), "车间" to location.workshopLabel(order.workshopId),
+            "主修人" to (current?.displayLabel ?: order.assigneeSnapshot.snapshotDisplayName() ?: "待改派"),
+            "期望修复" to TimeUtil.display(order.expectedAt),
+            "报修人" to order.dispatchedSnapshot.snapshotDisplayName(), "报修派工" to TimeUtil.display(order.dispatchedAt)
+        )
+        if (order.status == "REWORKING") {
+            detail.rounds.filter { it.confirmResult == "REWORK" }.maxByOrNull { it.roundNo ?: 0 }
+                ?.confirmReason?.let { NoticeBanner("返工原因 · $it", Tone.WARNING) }
+        }
         if (focus != null) {
             if (focus.participantRole == "HELPER") LabeledValue("我的协作", focus.displayLabel)
             LabeledValue(focus.receiptTitle(user?.userId), focus.receiptSummary)
@@ -90,29 +90,7 @@ internal fun RepairActionPanel(
                 val escalation = order.escalationLevel?.takeIf { it > 0 }?.let { "已上报 $it 级" }
                 NoticeBanner(listOfNotNull(escalation, pending.ifBlank { null }).joinToString(" · "), Tone.WARNING)
             }
-            val primary = actions.actions.firstOrNull {
-                it in setOf(RepairAction.ACCEPT, RepairAction.ACCEPT_HELPER, RepairAction.START,
-                    RepairAction.REQUEST_CONFIRM, RepairAction.CONFIRM)
-            }
-            if (primary != null) {
-                Button(
-                    onClick = { perform(primary) },
-                    enabled = enabled,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(if (primary == RepairAction.START && order.status == "REWORKING") "开始返工" else primary.label)
-                }
-            } else if (actions.arrivalPhoto && "到岗照" in missing) {
-                Button(onClick = onArrival, enabled = enabled, modifier = Modifier.fillMaxWidth()) { Text("拍到岗照") }
-            } else if (actions.completionPhoto && "完工照" in missing) {
-                Button(onClick = onCompletion, enabled = enabled, modifier = Modifier.fillMaxWidth()) { Text("拍完工照") }
-            }
-            if (RepairAction.DECLINE in actions.actions) {
-                OutlinedButton(
-                    onClick = { perform(RepairAction.DECLINE) }, enabled = enabled, modifier = Modifier.fillMaxWidth()
-                ) { Text(RepairAction.DECLINE.label) }
-            }
-            val others = actions.actions.filterNot { it == primary || it == RepairAction.DECLINE }
+            val others = actions.actions.filterNot { it == actions.primary || it == RepairAction.DECLINE }
             if (others.isNotEmpty()) {
                 ButtonGrid(others.map { action -> action.label to { perform(action) } }, enabled)
             }
@@ -120,15 +98,73 @@ internal fun RepairActionPanel(
     }
 
     val selected = decision
-    if (selected == RepairAction.CONFIRM) {
+    if (selected != null) {
+        RepairDecisionDialog(selected, detail, user, viewModel, onDismiss = { decision = null })
+    }
+}
+
+/** 常用现场操作始终可达。退回与通过共用验收弹窗，退回仍须填写原因。 */
+@Composable
+internal fun RepairActionDock(
+    detail: RepairOrderDetailDto,
+    actions: RepairActions,
+    enabled: Boolean,
+    viewModel: RepairDetailViewModel,
+    onArrival: () -> Unit,
+    onCompletion: () -> Unit,
+    onResume: () -> Unit,
+    onApplyPurchase: (String, Int) -> Unit,
+    onBack: () -> Unit
+) {
+    val order = detail.order ?: return
+    val missing = missingRepairPhotos(detail.attachments, order.currentRoundNo)
+    val primary = actions.primary
+    var rework by remember(order.businessVersion) { mutableStateOf<Boolean?>(null) }
+    ActionBar {
+        if (RepairAction.DECLINE in actions.actions) {
+            OutlinedButton(onClick = { viewModel.workflow(RepairAction.DECLINE) },
+                enabled = enabled, modifier = Modifier.weight(1.2f)) { Text(RepairAction.DECLINE.label) }
+        }
+        if (primary == null && actions.applyPurchase && order.repairNo != null && order.currentRoundNo != null) {
+            OutlinedButton(onClick = { onApplyPurchase(order.repairNo, order.currentRoundNo) },
+                enabled = enabled, modifier = Modifier.weight(1f)) { Text("申请采购") }
+        }
+        if (primary == RepairAction.CONFIRM) {
+            OutlinedButton(onClick = { rework = true }, enabled = enabled, modifier = Modifier.weight(1f)) {
+                Text("退回返工")
+            }
+        }
+        val label = when {
+            primary == RepairAction.CONFIRM -> "确认维修成功"
+            primary == RepairAction.START && order.status == "REWORKING" -> "开始返工"
+            primary == RepairAction.REQUEST_CONFIRM -> "通知主任到场验收"
+            primary != null -> primary.label
+            actions.resumePurchase -> "待料恢复维修"
+            actions.arrivalPhoto && "到岗照" in missing -> "拍到岗照"
+            actions.completionPhoto && "完工照" in missing -> "拍完工照"
+            else -> "返回列表"
+        }
+        Button(onClick = {
+            when {
+                primary == RepairAction.CONFIRM -> rework = false
+                primary == RepairAction.ACCEPT -> viewModel.accept()
+                primary == RepairAction.REQUEST_CONFIRM -> viewModel.requestConfirm(null)
+                primary != null -> viewModel.workflow(primary)
+                actions.resumePurchase -> onResume()
+                actions.arrivalPhoto && "到岗照" in missing -> onArrival()
+                actions.completionPhoto && "完工照" in missing -> onCompletion()
+                else -> onBack()
+            }
+        }, enabled = enabled, modifier = Modifier.weight(1f)) { Text(label) }
+    }
+    if (rework != null && primary == RepairAction.CONFIRM) {
         RepairConfirmDialog(
+            initialRework = rework == true,
             onConfirm = { result, reason ->
-                decision = null
+                rework = null
                 viewModel.confirm(result, reason)
             },
-            onDismiss = { decision = null }
+            onDismiss = { rework = null }
         )
-    } else if (selected != null) {
-        RepairDecisionDialog(selected, detail, user, viewModel, onDismiss = { decision = null })
     }
 }

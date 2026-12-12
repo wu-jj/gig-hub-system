@@ -4,7 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.scxd.gig.app.core.constant.Perm
 import com.scxd.gig.app.core.session.SessionStore
-import com.scxd.gig.app.core.util.Ids
+import com.scxd.gig.app.core.util.PendingRequestIds
 import com.scxd.gig.app.data.model.FaultTypeDto
 import com.scxd.gig.app.data.model.FixtureAssetDto
 import com.scxd.gig.app.data.model.MachineDto
@@ -39,6 +39,9 @@ class RepairCreateViewModel(
         val fixtures: List<FixtureAssetDto> = emptyList(),
         val faultTypes: List<FaultTypeDto> = emptyList(),
         val candidates: List<UserAccountDto> = emptyList(),
+        val candidatesLoading: Boolean = false,
+        val candidatesError: String? = null,
+        val candidatesLoaded: Boolean = false,
         val objectType: String = OBJECT_EQUIPMENT,
         val machineId: Long? = null,
         val fixtureAssetId: Long? = null,
@@ -75,7 +78,7 @@ class RepairCreateViewModel(
     val state: StateFlow<UiState> = _state.asStateFlow()
 
     /** 同一意图重试复用同一个 requestId，成功后作废。 */
-    private var requestId: String? = null
+    private val pending = PendingRequestIds<RepairCreateRequest>()
 
     init {
         loadCatalog()
@@ -123,21 +126,26 @@ class RepairCreateViewModel(
 
     /** 指定派工需要候选人员；随机派工不取候选。 */
     fun loadCandidates() {
-        val user = sessionStore.user ?: return
-        if (!user.hasPermission(Perm.REPAIR_CANDIDATES)) return
-        if (_state.value.candidates.isNotEmpty()) return
+        if (sessionStore.user?.hasPermission(Perm.REPAIR_CANDIDATES) != true) {
+            _state.update { it.copy(candidates = emptyList(), candidatesError = "当前账号无权查询维修员") }
+            return
+        }
+        if (_state.value.candidatesLoading || _state.value.candidates.isNotEmpty()) return
 
+        // 弹窗随点击立即打开。请求返回前不能把初始空列表解释为车间无人可派。
+        _state.update { it.copy(candidatesLoading = true, candidatesError = null, candidatesLoaded = false) }
         viewModelScope.launch {
-            repairRepository.candidates()
-                .onSuccess { list -> _state.update { it.copy(candidates = list) } }
-                .onFailure { error ->
-                    _state.update {
-                        it.copy(
-                            message = error.message ?: "候选人员加载失败",
-                            messageTone = Tone.WARNING
-                        )
+            val result = repairRepository.candidates()
+            _state.update {
+                it.copy(
+                    candidatesLoading = false,
+                    candidatesLoaded = result.isSuccess,
+                    candidates = result.getOrDefault(emptyList()),
+                    candidatesError = result.exceptionOrNull()?.let { error ->
+                        error.message?.takeIf(String::isNotBlank) ?: "维修员加载失败"
                     }
-                }
+                )
+            }
         }
     }
 
@@ -205,9 +213,8 @@ class RepairCreateViewModel(
         viewModelScope.launch {
             _state.update { it.copy(submitting = true, message = null) }
 
-            val id = requestId ?: Ids.requestId().also { requestId = it }
             val request = RepairCreateRequest(
-                requestId = id,
+                requestId = "",
                 objectType = current.objectType,
                 machineId = if (current.isFixture) null else current.machineId,
                 fixtureAssetId = if (current.isFixture) current.fixtureAssetId else null,
@@ -225,9 +232,9 @@ class RepairCreateViewModel(
                 relatedRepairNo = current.relatedRepairNo.trim().ifEmpty { null }
             )
 
-            repairRepository.create(request).fold(
+            repairRepository.create(request.copy(requestId = pending.forCommand(request))).fold(
                 onSuccess = { result ->
-                    requestId = null
+                    pending.clear()
                     _state.update {
                         it.copy(
                             submitting = false,
@@ -252,7 +259,7 @@ class RepairCreateViewModel(
 
     /** 创建成功后清空表单，便于连续报修；requestId 一并作废。 */
     fun reset() {
-        requestId = null
+        pending.clear()
         _state.update {
             it.copy(
                 machineId = null,

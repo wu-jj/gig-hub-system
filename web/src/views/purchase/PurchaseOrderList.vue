@@ -69,7 +69,7 @@
           </template>
         </el-table-column>
         <el-table-column prop="requesterSnapshot" label="申请维修员" min-width="150">
-          <template #default="{ row }">{{ row.requesterSnapshot || '-' }}</template>
+          <template #default="{ row }">{{ personName(row.requesterSnapshot) }}</template>
         </el-table-column>
         <el-table-column label="申请时间" width="170">
           <template #default="{ row }">{{ formatDateTime(row.submittedAt) }}</template>
@@ -84,13 +84,13 @@
           </template>
         </el-table-column>
         <el-table-column prop="approvalSnapshot" label="审批人" min-width="140">
-          <template #default="{ row }">{{ row.approvalSnapshot || '-' }}</template>
+          <template #default="{ row }">{{ personName(row.approvalSnapshot) }}</template>
         </el-table-column>
         <el-table-column label="审批时间" width="170">
           <template #default="{ row }">{{ formatDateTime(row.approvalAt) }}</template>
         </el-table-column>
         <el-table-column prop="procuringSnapshot" label="采购经办" min-width="140">
-          <template #default="{ row }">{{ row.procuringSnapshot || '-' }}</template>
+          <template #default="{ row }">{{ personName(row.procuringSnapshot) }}</template>
         </el-table-column>
         <el-table-column label="采购登记时间" width="170">
           <template #default="{ row }">{{ formatDateTime(row.procuringAt) }}</template>
@@ -124,7 +124,7 @@ import { useRouter } from 'vue-router'
 import { PURCHASE_APPROVAL_RESULT, PURCHASE_STATUS, optionsOf } from '@/constants/enums'
 import { queryPurchases } from '@/api/purchase'
 import { emptyPage } from '@/api/http'
-import { formatDateTime } from '@/utils/format'
+import { formatDateTime, personName } from '@/utils/format'
 import StatusTag from '@/components/StatusTag.vue'
 
 const router = useRouter()

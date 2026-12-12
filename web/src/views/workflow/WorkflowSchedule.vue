@@ -52,7 +52,7 @@
               <template #default="{ row }"><el-button link type="primary" @click="editShift(row)">调整</el-button></template>
             </el-table-column>
           </el-table>
-          <p class="gig-muted">按上班日期归属班次。预派单在班前 10 分钟和开班后 15 分钟提醒，开班 30 分钟仍无回应时交主任核实。</p>
+          <p class="gig-muted">按上班日期归属班次。预派单的班前提醒、开班后催办和未回应上报时间由车间流程规则决定。</p>
         </el-tab-pane>
         <el-tab-pane label="汇报关系" name="lines">
           <div class="bar">

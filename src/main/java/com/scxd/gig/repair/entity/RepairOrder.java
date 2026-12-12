@@ -347,10 +347,12 @@ public class RepairOrder {
         this.escalationLevel = 0;
     }
 
-    /** 超时升级只转交责任，不改变业务状态、验收截止时间及历史轮次。 */
+    /** 超时转交才增加上报层级。原来无人经办时，补齐当班负责人仍属于当前层级。 */
     public void escalate(Long handlerId) {
+        if (currentHandlerId != null) {
+            this.escalationLevel = (escalationLevel == null ? 0 : escalationLevel) + 1;
+        }
         this.currentHandlerId = handlerId;
-        this.escalationLevel = (escalationLevel == null ? 0 : escalationLevel) + 1;
     }
 
     /** 暂无合法接替人时撤销旧经办权，不增加升级层级，也不改变待验收等业务状态。 */

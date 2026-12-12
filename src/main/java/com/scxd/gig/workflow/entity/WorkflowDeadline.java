@@ -27,9 +27,16 @@ public class WorkflowDeadline {
     private int retryCount;
     private String status = "PENDING";
 
+    /** RECHECKED 表示查找或补齐负责人，不作为该层级已超时的依据。 */
+    public enum Outcome { DONE, CANCELLED, RECHECKED }
+
     /** 执行结果与业务事件、消息在同一事务落库。 */
     public void finish(boolean valid, LocalDateTime now) {
-        status = valid ? "DONE" : "CANCELLED";
+        finish(valid ? Outcome.DONE : Outcome.CANCELLED, now);
+    }
+
+    public void finish(Outcome outcome, LocalDateTime now) {
+        status = outcome.name();
         executedAt = now;
     }
 }

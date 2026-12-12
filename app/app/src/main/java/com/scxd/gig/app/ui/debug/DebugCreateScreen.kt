@@ -1,5 +1,6 @@
 package com.scxd.gig.app.ui.debug
 
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,10 +12,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -39,6 +40,7 @@ import com.scxd.gig.app.ui.common.LoadingBlock
 import com.scxd.gig.app.ui.common.NoticeBanner
 import com.scxd.gig.app.ui.common.PickerField
 import com.scxd.gig.app.ui.common.SectionCard
+import com.scxd.gig.app.ui.common.StatusChip
 import com.scxd.gig.app.ui.common.Tone
 
 /** 新建时逐项记录准备结果。齐备时选择派单方式，存在缺项时填写说明。 */
@@ -60,6 +62,8 @@ fun DebugCreateScreen(
     val selectedProcess = state.availableProcesses.firstOrNull { it.id == state.processId }
     val selectedAssignee = state.candidates.firstOrNull { it.id == state.assigneeId }
 
+    val location = rememberOrderLocation()
+    val editable = !state.submitting && state.createdOrderNo == null
     Scaffold(
         topBar = { GigTopBar(title = "新建调试单", onBack = onBack) },
         bottomBar = {
@@ -105,49 +109,56 @@ fun DebugCreateScreen(
             }
 
             when {
+                state.createdOrderNo != null -> SectionCard(title = "调试单已保存") {
+                    OrderFacts("单号" to state.createdOrderNo, "机台" to selectedMachine?.displayLabel,
+                        "调试产品" to selectedProduct?.displayLabel, "工序" to selectedProcess?.displayLabel)
+                }
                 state.loading && state.machines.isEmpty() && state.products.isEmpty() -> LoadingBlock()
                 state.error != null && state.machines.isEmpty() && state.products.isEmpty() ->
                     ErrorBlock(message = state.error!!, onRetry = viewModel::retryLoad)
 
                 else -> {
-                    SectionCard(title = "机台与产品") {
-                        PickerField(
-                            label = "机台",
-                            value = selectedMachine?.displayLabel,
-                            required = true,
-                            onClick = { showMachines = true }
-                        )
+                    NoticeBanner("工厂和车间已自动带入。可指定本车间调试员，也可随机派单。", Tone.INFO)
+                    SectionCard(title = "调试单信息") {
+                        OrderFacts("工厂" to location.factoryLabel(location.factoryId),
+                            "车间" to location.workshopLabel(location.workshopId))
+                        Spacer(Modifier.height(10.dp))
+                        PickerField(label = "机台号", value = selectedMachine?.displayLabel,
+                            required = true, enabled = editable, onClick = { showMachines = true })
                         Spacer(Modifier.height(8.dp))
-                        PickerField(
-                            label = "产品",
-                            value = selectedProduct?.displayLabel,
-                            required = true,
-                            onClick = { showProducts = true }
-                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            PickerField(
+                                label = "调试产品", value = selectedProduct?.displayLabel,
+                                required = true, enabled = editable, onClick = { showProducts = true },
+                                modifier = Modifier.weight(1f)
+                            )
+                            PickerField(
+                                label = "工序", value = selectedProcess?.displayLabel,
+                                placeholder = when {
+                                    state.productId == null -> "请先选择产品"
+                                    state.availableProcesses.isEmpty() -> "暂无可用工序"
+                                    else -> "请选择"
+                                },
+                                required = true,
+                                enabled = editable && state.productId != null && state.availableProcesses.isNotEmpty(),
+                                onClick = { showProcesses = true }, modifier = Modifier.weight(1f)
+                            )
+                        }
                         Spacer(Modifier.height(8.dp))
-                        PickerField(
-                            label = "工序",
-                            value = selectedProcess?.displayLabel,
-                            placeholder = when {
-                                state.productId == null -> "请先选择产品"
-                                state.availableProcesses.isEmpty() -> "该产品没有可用工序"
-                                else -> "请选择"
-                            },
-                            required = true,
-                            enabled = state.productId != null && state.availableProcesses.isNotEmpty(),
-                            onClick = { showProcesses = true }
+                        FormTextField(
+                            value = state.programDescription, onValueChange = viewModel::onProgramDescriptionChange,
+                            label = "程序调试说明（选填）", placeholder = "描述本次需要调试的程序内容",
+                            singleLine = false, minLines = 2, maxLength = 1000, enabled = editable
                         )
                     }
 
-                    SectionCard(title = "准备情况") {
-                        DebugPreparationItem.entries.forEach { item ->
-                            PreparationCheckbox(
-                                item = item,
-                                checked = item in state.readyItems,
-                                enabled = !state.submitting && state.createdOrderNo == null,
-                                onCheckedChange = { viewModel.onPreparationChange(item, it) }
-                            )
-                        }
+                    SectionCard(title = "准备工作", trailing = {
+                        StatusChip("${state.readyItems.size}/${DebugPreparationItem.entries.size} 已确认",
+                            if (state.allReady) Tone.SUCCESS else Tone.WARNING)
+                    }) {
+                        Text("逐项确认，全部齐备后可派单。未齐备请说明缺项并保存待准备。",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        PreparationChecks(state.readyItems, editable, viewModel::onPreparationChange)
                         if (!state.allReady) {
                             Spacer(Modifier.height(8.dp))
                             FormTextField(
@@ -163,18 +174,31 @@ fun DebugCreateScreen(
                         }
                     }
 
+                    SectionCard(title = "完成时间与备注") {
+                        DateTimeField(
+                            label = "要求完成时间",
+                            value = state.expectedAt,
+                            onValueChange = viewModel::onExpectedAtChange
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        FormTextField(
+                            value = state.remark,
+                            onValueChange = viewModel::onRemarkChange, enabled = editable,
+                            label = "备注",
+                            singleLine = false,
+                            minLines = 2,
+                            maxLength = 1000
+                        )
+                    }
                     if (state.allReady && state.canDispatch) {
                         SectionCard(title = "派单方式") {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                DebugDispatchMode.entries.forEach { mode ->
-                                    FilterChip(
-                                        selected = state.dispatchMode == mode,
-                                        onClick = { viewModel.onDispatchModeChange(mode) },
-                                        enabled = !state.submitting && state.createdOrderNo == null &&
-                                            (mode == DebugDispatchMode.RANDOM || state.canQueryCandidates),
-                                        label = { Text(mode.label) }
-                                    )
-                                }
+                            DebugDispatchMode.entries.forEach { mode ->
+                                val random = mode == DebugDispatchMode.RANDOM
+                                OrderOption(mode.label,
+                                    if (random) "从本车间可用调试员中随机选择" else "从本车间选择一名调试员",
+                                    state.dispatchMode == mode, editable && (random || state.canQueryCandidates)
+                                ) { viewModel.onDispatchModeChange(mode) }
+                                Spacer(Modifier.height(8.dp))
                             }
                             if (state.loadingCandidates) {
                                 Text("正在读取本车间调试员", style = MaterialTheme.typography.bodySmall)
@@ -200,31 +224,6 @@ fun DebugCreateScreen(
                         NoticeBanner("当前账号无调试派发权限", Tone.WARNING)
                     }
 
-                    SectionCard(title = "补充信息") {
-                        FormTextField(
-                            value = state.programDescription,
-                            onValueChange = viewModel::onProgramDescriptionChange,
-                            label = "程序说明",
-                            singleLine = false,
-                            minLines = 2,
-                            maxLength = 1000
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        DateTimeField(
-                            label = "要求完成时间",
-                            value = state.expectedAt,
-                            onValueChange = viewModel::onExpectedAtChange
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        FormTextField(
-                            value = state.remark,
-                            onValueChange = viewModel::onRemarkChange,
-                            label = "备注",
-                            singleLine = false,
-                            minLines = 2,
-                            maxLength = 1000
-                        )
-                    }
                 }
             }
         }
@@ -290,23 +289,45 @@ fun DebugCreateScreen(
     }
 }
 
+/** 新建、现场反馈、首次派发和重派共用五个选项，选中代表的含义由所在表单说明。 */
+@Composable
+internal fun PreparationChecks(
+    selected: Set<DebugPreparationItem>,
+    enabled: Boolean,
+    onChange: (DebugPreparationItem, Boolean) -> Unit
+) {
+    DebugPreparationItem.entries.chunked(2).forEach { items ->
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items.forEach { item ->
+                PreparationCheckbox(item, item in selected, enabled, Modifier.weight(1f)) {
+                    onChange(item, it)
+                }
+            }
+            if (items.size == 1) Spacer(Modifier.weight(1f))
+        }
+    }
+}
+
 @Composable
 private fun PreparationCheckbox(
     item: DebugPreparationItem,
     checked: Boolean,
     enabled: Boolean,
+    modifier: Modifier,
     onCheckedChange: (Boolean) -> Unit
 ) {
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
+        modifier = modifier
             .heightIn(min = 48.dp)
+            .border(1.dp, if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                RoundedCornerShape(8.dp))
             .toggleable(
                 value = checked,
                 enabled = enabled,
                 role = Role.Checkbox,
                 onValueChange = onCheckedChange
-            ),
+            ).padding(horizontal = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

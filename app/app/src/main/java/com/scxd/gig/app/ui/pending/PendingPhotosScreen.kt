@@ -23,7 +23,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -159,8 +159,9 @@ private fun LegacyPhotoCard(
     onRecover: () -> Unit,
     enabled: Boolean
 ) {
-    val bitmap by produceState<Bitmap?>(null, photo) {
-        value = repository.loadLegacyBitmap(photo)
+    var bitmap by remember(repository, photo) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(repository, photo) {
+        bitmap = repository.loadLegacyBitmap(photo)
     }
     SectionCard {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {

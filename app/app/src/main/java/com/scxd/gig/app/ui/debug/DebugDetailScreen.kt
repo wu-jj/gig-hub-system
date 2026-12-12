@@ -10,7 +10,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -33,6 +35,7 @@ import com.scxd.gig.app.data.model.DebugFeedbackDto
 import com.scxd.gig.app.data.model.DebugPrepRecordDto
 import com.scxd.gig.app.data.model.DebugRoundDto
 import com.scxd.gig.app.data.repository.AttachmentRepository
+import com.scxd.gig.app.ui.common.ActionBar
 import com.scxd.gig.app.ui.common.AttachmentGroupSection
 import com.scxd.gig.app.ui.common.AttachmentViewerDialog
 import com.scxd.gig.app.ui.common.ButtonGrid
@@ -44,7 +47,6 @@ import com.scxd.gig.app.ui.common.LabeledValue
 import com.scxd.gig.app.ui.common.LoadingBlock
 import com.scxd.gig.app.ui.common.NoticeBanner
 import com.scxd.gig.app.ui.common.PendingPhotoCard
-import com.scxd.gig.app.ui.common.rememberPhotoCaptureLauncher
 import com.scxd.gig.app.ui.common.ReasonDialog
 import com.scxd.gig.app.ui.common.SectionCard
 import com.scxd.gig.app.ui.common.SectionDivider
@@ -53,7 +55,9 @@ import com.scxd.gig.app.ui.common.StatusTone
 import com.scxd.gig.app.ui.common.SupplementDialog
 import com.scxd.gig.app.ui.common.Tone
 import com.scxd.gig.app.ui.common.groupAttachments
+import com.scxd.gig.app.ui.common.rememberPhotoCaptureLauncher
 
+/** 原单与本轮凭证优先，底部入口沿用当前批次和轮次的权限判断。 */
 @Composable
 fun DebugDetailScreen(
     viewModel: DebugDetailViewModel,
@@ -73,8 +77,14 @@ fun DebugDetailScreen(
     var showInspect by remember { mutableStateOf(false) }
     var showVoid by remember { mutableStateOf(false) }
     var showCorrection by remember { mutableStateOf(false) }
-    var showPublish by remember { mutableStateOf(false) }
-    var showReissue by remember { mutableStateOf(false) }
+    val feedback = detail?.feedbacks?.firstOrNull { it.handled == false }
+    // 变更单据版本或待处理反馈后必须重新核实，不沿用上一次勾选或弹窗。
+    var readyItems by remember(order?.orderNo, order?.businessVersion, feedback?.feedbackNo) {
+        mutableStateOf(emptySet<DebugPreparationItem>())
+    }
+    var showDispatch by remember(order?.orderNo, order?.businessVersion, feedback?.feedbackNo) {
+        mutableStateOf(false)
+    }
     var showSupplement by remember { mutableStateOf(false) }
     var viewing by remember { mutableStateOf<AttachmentDto?>(null) }
 
@@ -101,9 +111,50 @@ fun DebugDetailScreen(
         )
     }
 
+    val actions = detail?.let { computeDebugActions(it, state.user) } ?: DebugActions()
+    // 每轮最多一张检验佐证。离线暂存后应先同步或处理原记录，避免重复上传导致无法判定。
+    val evidencePending = actions.evidencePhoto && state.pendingPhotos.any {
+        it.stage == STAGE_EVIDENCE && it.roundNo == order?.currentRoundNo
+    }
+    val dispatching = actions.reissue || actions.publish
+    val dispatchReady = readyItems.confirmedItems() != null && (!actions.reissue || !feedback?.feedbackNo.isNullOrBlank())
+    val missing = detail?.let(::missingDebugPhotos).orEmpty()
+    val enabled = !state.loading && !state.uploading && !state.submitting && state.error == null
+    val location = rememberOrderLocation()
+
     Scaffold(
         topBar = {
-            GigTopBar(title = "调试单详情", onBack = onBack, onRefresh = viewModel::refresh)
+            GigTopBar(title = "调试单详情", onBack = onBack, onRefresh = viewModel::refresh,
+                subtitle = order?.let { "${it.orderNo.orEmpty()} · ${Labels.debugStatus(it.status)}" })
+        },
+        bottomBar = {
+            if (order != null && state.error == null) ActionBar {
+                if (actions.feedback) {
+                    OutlinedButton(onClick = { showFeedback = true }, enabled = enabled,
+                        modifier = Modifier.weight(1f)) { Text("现场反馈") }
+                }
+                // 待同步照片不视为已提交，主按钮先引导补齐本轮凭证。
+                val primary: Pair<String, () -> Unit>? = when {
+                    actions.accept -> "确认接单" to { viewModel.accept() }
+                    actions.claim -> "领取检验" to { viewModel.claim() }
+                    actions.inspect -> "提交检验结果" to { showInspect = true }
+                    actions.submit && actions.stationPhoto && "工位照" in missing ->
+                        "拍工位照" to { startCapture(STAGE_STATION, "工位照", true) }
+                    actions.submit && actions.productPhoto && "产品完工照" in missing ->
+                        "拍产品完工照" to { startCapture(STAGE_PRODUCT, "产品完工照", false) }
+                    actions.submit && missing.isEmpty() ->
+                        (if (order.status == "REWORKING") "提交返工结果" else "提交调试结果") to { showSubmit = true }
+                    dispatching -> (if (actions.reissue) "处理反馈并重派" else "确认准备并派发") to {
+                        viewModel.loadCandidates()
+                        showDispatch = true
+                    }
+                    else -> null
+                }
+                Button(onClick = primary?.second ?: onBack, enabled = enabled && (!dispatching || dispatchReady),
+                    modifier = Modifier.weight(1.3f)) {
+                    Text(primary?.first ?: "返回列表")
+                }
+            }
         }
     ) { padding ->
         Column(
@@ -126,91 +177,66 @@ fun DebugDetailScreen(
 
             when {
                 state.loading && detail == null -> LoadingBlock()
-                state.error != null && detail == null ->
+                state.error != null ->
                     ErrorBlock(message = state.error!!, onRetry = viewModel::refresh)
 
                 detail == null || order == null -> ErrorBlock("单据不存在或已被删除")
                 else -> {
-                    val actions = computeDebugActions(detail, state.user)
-
-                    SectionCard(title = "单据") {
-                        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                            Text(
-                                text = order.orderNo ?: "-",
-                                style = MaterialTheme.typography.titleSmall,
-                                modifier = Modifier.weight(1f)
-                            )
-                            StatusChip(
-                                text = Labels.debugStatus(order.status),
-                                tone = StatusTone.of(order.status)
-                            )
+                    SectionCard {
+                        OrderTitle(order.orderNo, order.productModel ?: "调试单",
+                            listOfNotNull(order.processName, order.machineCode, order.machineName).joinToString(" · "),
+                            Labels.debugStatus(order.status), StatusTone.of(order.status))
+                        OrderProgress(listOf("准备", "派单", "接单", "作业", "送检", "完成"), debugStep(order.status))
+                        val dispatch = detail.dispatches.firstOrNull { it.dispatchNo == order.currentDispatchNo }
+                        OrderFacts(
+                            "工厂" to location.factoryLabel(order.factoryId), "车间" to location.workshopLabel(order.workshopId),
+                            "机台" to order.machineCode, "派单方式" to Labels.assignType(dispatch?.assignType),
+                            "准备状态" to Labels.preparationStatus(order.preparationStatus),
+                            "当前处理人" to order.assigneeSnapshot.snapshotDisplayName(),
+                            "派发批次" to order.currentDispatchNo?.toString(), "当前轮次" to order.currentRoundNo?.toString(),
+                            (if (order.firstDispatchedAt == null) "创建时间" else "最近派发") to
+                                TimeUtil.display(order.latestDispatchedAt ?: order.firstDispatchedAt ?: order.createdTime),
+                            "要求完成" to TimeUtil.display(order.expectedAt)
+                        )
+                        if (order.status == "PENDING_PREP" && order.firstDispatchedAt == null) {
+                            detail.prepRecords.maxByOrNull { it.confirmedAt.orEmpty() }?.let {
+                                LabeledValue("准备缺项", listOfNotNull(it.items, it.description).joinToString(" · "))
+                            }
                         }
-                        Spacer(Modifier.height(8.dp))
-                        LabeledValue("准备状态", Labels.preparationStatus(order.preparationStatus))
-                        LabeledValue("机台", "${order.machineCode ?: "-"} ${order.machineName.orEmpty()}".trim())
-                        LabeledValue("产品", order.productModel)
-                        LabeledValue("工序", order.processName)
-                        LabeledValue("程序说明", order.programDescription)
-                        LabeledValue("当前处理人", order.assigneeSnapshot.snapshotDisplayName())
-                        LabeledValue("派发批次", order.currentDispatchNo?.toString())
-                        LabeledValue("当前轮次", order.currentRoundNo?.toString())
-                        LabeledValue("返工次数", order.reworkCount?.toString())
-                        LabeledValue("纠错次数", order.correctionCount?.toString())
-                        LabeledValue("首次派发", TimeUtil.display(order.firstDispatchedAt))
-                        LabeledValue("最近派发", TimeUtil.display(order.latestDispatchedAt))
-                        LabeledValue("要求完成", TimeUtil.display(order.expectedAt))
-                        LabeledValue("完成时间", TimeUtil.display(order.completedAt))
-                        LabeledValue("备注", order.remark)
+                        if (!order.programDescription.isNullOrBlank()) LabeledValue("程序说明", order.programDescription)
+                        if (!order.remark.isNullOrBlank()) LabeledValue("备注", order.remark)
                         if (!order.voidReason.isNullOrBlank()) {
                             LabeledValue("作废原因", order.voidReason)
                             LabeledValue("作废时间", TimeUtil.display(order.voidAt))
                         }
                     }
-
-                    val missing = missingDebugPhotos(detail)
-                    if (actions.submit && missing.isNotEmpty()) {
-                        NoticeBanner(
-                            text = "本轮还缺：${missing.joinToString("、")}。只有服务端确认后的照片才计入。",
-                            tone = Tone.WARNING
-                        )
+                    feedback?.let {
+                        val summary = listOfNotNull(it.items, it.description).joinToString(" · ")
+                        NoticeBanner("待处理反馈 · " + summary.ifBlank { "请核对现场准备情况" }, Tone.WARNING)
                     }
-
-                    SectionCard(title = "可执行操作") {
-                        val submitLabel = "提交送检"
-                        val buttons = buildList {
-                            if (actions.accept) add("接单" to { viewModel.accept() })
-                            if (actions.feedback) add("现场反馈" to { showFeedback = true })
-                            if (actions.submit) add(submitLabel to { showSubmit = true })
-                            if (actions.claim) add("领取待检" to { viewModel.claim() })
-                            if (actions.inspect) add("检验判定" to { showInspect = true })
-                            if (actions.publish) {
-                                add("确认准备并派发" to {
-                                    viewModel.loadCandidates()
-                                    showPublish = true
-                                })
+                    if (dispatching) {
+                        SectionCard(title = "准备完成确认", trailing = {
+                            StatusChip("${readyItems.size}/${DebugPreparationItem.entries.size} 已确认",
+                                if (dispatchReady) Tone.SUCCESS else Tone.WARNING)
+                        }) {
+                            Text(if (actions.reissue) "逐项核实已就绪。原单重派后需重新接单、拍照。"
+                                else "逐项核实已就绪，全部确认后才能派发。",
+                                style = MaterialTheme.typography.bodySmall)
+                            PreparationChecks(readyItems, enabled) { item, checked ->
+                                readyItems = if (checked) readyItems + item else readyItems - item
                             }
-                            if (actions.reissue) {
-                                add("处理反馈并重派" to {
-                                    viewModel.loadCandidates()
-                                    showReissue = true
-                                })
-                            }
-                            if (actions.correction) add("追加纠错轮" to { showCorrection = true })
-                            if (actions.voidOrder) add("作废" to { showVoid = true })
                         }
-                        if (buttons.isEmpty()) {
-                            Text(
-                                text = "当前状态下没有可执行的操作。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        } else {
-                            ButtonGrid(
-                                buttons = buttons,
-                                enabled = !state.submitting,
-                                disabledLabels = if (missing.isNotEmpty()) setOf(submitLabel) else emptySet()
-                            )
-                        }
+                    }
+                    if (order.status == "REWORKING") {
+                        detail.rounds.filter { it.inspectionResult != null }.maxByOrNull { it.roundNo ?: 0 }
+                            ?.inspectionRemark?.let { NoticeBanner("上轮检验 · $it", Tone.WARNING) }
+                    }
+                    when {
+                        actions.submit && missing.isNotEmpty() ->
+                            NoticeBanner("本轮还缺${missing.joinToString("、")}。照片同步成功后才能送检。", Tone.WARNING)
+                        actions.submit -> NoticeBanner("本轮照片已齐，可以提交送检。", Tone.SUCCESS)
+                        actions.inspect -> NoticeBanner("请核对本轮照片和送检说明，再提交检验结果。", Tone.INFO)
+                        actions.accept -> NoticeBanner(if (actions.feedback) "请核对机台与准备情况，发现缺项可直接反馈。" else "请核对机台与准备情况。", Tone.INFO)
                     }
 
                     SectionCard(title = "照片") {
@@ -224,21 +250,24 @@ fun DebugDetailScreen(
                             if (actions.feedbackPhoto) {
                                 add("拍准备反馈照" to { startCapture(STAGE_FEEDBACK, "准备反馈照", false) })
                             }
-                            if (actions.evidencePhoto) {
+                            if (actions.evidencePhoto && !evidencePending) {
                                 add("拍检验佐证" to { startCapture(STAGE_EVIDENCE, "检验佐证", false) })
                             }
                             if (actions.supplement) {
                                 add("补拍" to { showSupplement = true })
                             }
                         }
-                        if (photoButtons.isEmpty()) {
+                        if (evidencePending) {
+                            NoticeBanner("本轮检验佐证尚未同步，请先处理下方待同步记录。", Tone.WARNING)
+                        }
+                        if (photoButtons.isEmpty() && !evidencePending) {
                             Text(
                                 text = "当前阶段不需要拍照。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                        } else {
-                            ButtonGrid(buttons = photoButtons, enabled = !state.uploading)
+                        } else if (photoButtons.isNotEmpty()) {
+                            ButtonGrid(buttons = photoButtons, enabled = enabled)
                         }
 
                         if (state.uploading) {
@@ -277,12 +306,26 @@ fun DebugDetailScreen(
                             state.pendingPhotos.forEach { record ->
                                 PendingPhotoCard(
                                     record = record,
+                                    enabled = !state.submitting && !state.loading && !state.uploading,
                                     repository = attachmentRepository,
                                     onRetry = { viewModel.retryPending(record) },
                                     onDiscard = { viewModel.discardPending(record) }
                                 )
                                 Spacer(Modifier.height(8.dp))
                             }
+                        }
+                    }
+
+                    SectionCard(title = "办理记录") {
+                        OrderFacts(
+                            "首次派发" to TimeUtil.display(order.firstDispatchedAt), "完成时间" to TimeUtil.display(order.completedAt),
+                            "返工次数" to order.reworkCount?.toString(), "纠错次数" to order.correctionCount?.toString()
+                        )
+                        if (actions.correction || actions.voidOrder) {
+                            ButtonGrid(buttons = buildList {
+                                if (actions.correction) add("追加纠错轮" to { showCorrection = true })
+                                if (actions.voidOrder) add("作废调试单" to { showVoid = true })
+                            }, enabled = enabled)
                         }
                     }
 
@@ -392,39 +435,21 @@ fun DebugDetailScreen(
         )
     }
 
-    if (showPublish) {
+    if (showDispatch && dispatching && dispatchReady && enabled) {
+        val reissue = actions.reissue
         DispatchDialog(
-            title = "确认准备并派发",
-            descriptionLabel = "准备说明",
-            descriptionRequired = false,
+            title = if (reissue) "处理反馈并原单重派" else "确认准备并派发",
+            descriptionLabel = if (reissue) "准备处理说明" else "准备说明",
+            descriptionRequired = reissue,
             candidates = state.candidates,
-            confirmText = "派发",
+            confirmText = if (reissue) "重派" else "派发",
             onConfirm = { assignType, assigneeId, description, remark ->
-                showPublish = false
-                viewModel.publish(assignType, assigneeId, description, remark)
+                showDispatch = false
+                val form = DebugDispatchForm(readyItems, assignType, assigneeId, description, remark)
+                if (reissue) viewModel.reissue(feedback?.feedbackNo.orEmpty(), form) else viewModel.publish(form)
             },
-            onDismiss = { showPublish = false }
+            onDismiss = { showDispatch = false }
         )
-    }
-
-    if (showReissue && detail != null) {
-        val feedbackNo = detail.feedbacks.firstOrNull { it.handled == false }?.feedbackNo
-        if (feedbackNo == null) {
-            showReissue = false
-        } else {
-            DispatchDialog(
-                title = "处理反馈并原单重派",
-                descriptionLabel = "处理说明",
-                descriptionRequired = true,
-                candidates = state.candidates,
-                confirmText = "重派",
-                onConfirm = { assignType, assigneeId, description, remark ->
-                    showReissue = false
-                    viewModel.reissue(feedbackNo, assignType, assigneeId, description, remark)
-                },
-                onDismiss = { showReissue = false }
-            )
-        }
     }
 
     if (showSupplement && detail != null) {

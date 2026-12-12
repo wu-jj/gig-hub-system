@@ -1,16 +1,11 @@
 package com.scxd.gig.app.ui.repair
 
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -18,10 +13,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.scxd.gig.app.ui.common.FormTextField
+import com.scxd.gig.app.ui.debug.OrderOption
 
 /**
  * 维修验收。
@@ -31,9 +26,10 @@ import com.scxd.gig.app.ui.common.FormTextField
 @Composable
 fun RepairConfirmDialog(
     onConfirm: (String, String?) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    initialRework: Boolean = false
 ) {
-    var result by remember { mutableStateOf(RESULT_SUCCESS) }
+    var result by remember { mutableStateOf(if (initialRework) RESULT_REWORK else RESULT_SUCCESS) }
     var reason by remember { mutableStateOf("") }
 
     val rework = result == RESULT_REWORK
@@ -43,37 +39,14 @@ fun RepairConfirmDialog(
         onDismissRequest = onDismiss,
         title = { Text("维修验收") },
         text = {
-            Column {
-                listOf(
-                    RESULT_SUCCESS to "维修成功",
-                    RESULT_REWORK to "退回返工"
-                ).forEach { option ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { result = option.first }
-                            .padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        RadioButton(
-                            selected = result == option.first,
-                            onClick = { result = option.first }
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(option.second, style = MaterialTheme.typography.bodyMedium)
-                    }
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                OrderOption("维修成功", "确认后结单，修复周期以确认时间为准", !rework, true) {
+                    result = RESULT_SUCCESS
                 }
-
                 Spacer(Modifier.height(8.dp))
-                Text(
-                    text = if (rework) {
-                        "返工会保留本轮结论并给原维修员追加新轮，原因必填。"
-                    } else {
-                        "确认成功后单据结单，修复周期以确认时间为准。"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                OrderOption("退回返工", "保留本轮结论，填写原因后追加返工轮", rework, true) {
+                    result = RESULT_REWORK
+                }
                 Spacer(Modifier.height(8.dp))
                 FormTextField(
                     value = reason,
@@ -90,7 +63,7 @@ fun RepairConfirmDialog(
             TextButton(
                 onClick = { onConfirm(result, reason.trim().takeIf { it.isNotEmpty() }) },
                 enabled = canSubmit
-            ) { Text("提交") }
+            ) { Text(if (rework) "退回返工" else "确认成功") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
     )

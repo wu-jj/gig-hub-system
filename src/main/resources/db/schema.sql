@@ -2,6 +2,8 @@
 -- 车间程序调试与维修报工系统 · 后端表结构
 -- 目标库：MySQL 8.x（现有 workshop 库）
 -- 首次安装完成基础表及 RBAC 后，再执行 upgrade-repair-workflow.sql 安装排班与维修协作。
+-- 再执行 upgrade-workflow-management.sql 安装车间流程规则与领导管理权限。
+-- 执行 upgrade-reports.sql 为管理员、车间主任与维修主管配置统计和导出权限。
 -- 约定：
 --   1. 业务过程数据 append-only：只新增记录，不提供 UPDATE 历史/DELETE 入口；
 --      主单当前状态字段允许随新事件演进，历史过程在子表与 biz_event 中保留。

@@ -15,6 +15,35 @@ import org.junit.Test
 
 class DebugDetailActionsTest {
 
+    @Test
+    fun `返工回到作业且作废单不误标完成`() {
+        assertEquals(0, debugStep("PENDING_PREP"))
+        assertEquals(1, debugStep("WAIT_ACCEPT"))
+        assertEquals(3, debugStep("DEBUGGING"))
+        assertEquals(3, debugStep("REWORKING"))
+        assertEquals(4, debugStep("WAIT_INSPECT"))
+        assertEquals(5, debugStep("QUALIFIED"))
+        assertEquals(-1, debugStep("VOIDED"))
+        assertEquals(-1, debugStep(null))
+    }
+
+    @Test
+    fun `跨车间工单不借用本人所在车间名称`() {
+        val location = OrderLocation(1L, 3L, "甲厂", "一车间")
+        assertEquals("一车间", location.workshopLabel(3L))
+        assertEquals("#4", location.workshopLabel(4L))
+        assertEquals("#2", location.factoryLabel(2L))
+    }
+
+    @Test
+    fun `不合格尺寸每条均要求名称标准值和实测值`() {
+        val full = DefectDraft("直径", "20", "21")
+        assertTrue(full.complete)
+        assertFalse(full.copy(dimensionName = "").complete)
+        assertFalse(full.copy(standard = " ").complete)
+        assertFalse(full.copy(measured = "").complete)
+    }
+
     private val debugger = UserVo(
         userId = 5,
         roles = listOf(Roles.DEBUGGER),

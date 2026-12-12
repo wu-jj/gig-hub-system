@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { PERM } from '@/constants/permissions'
+import { reportDomains } from '@/constants/reports'
 
 const routes = [
   {
@@ -75,6 +76,23 @@ const routes = [
         meta: { title: '我的待办', perm: PERM.TODO_QUERY, icon: 'List' }
       },
       {
+        path: 'reports',
+        name: 'Reports',
+        component: () => import('@/views/reports/ReportView.vue'),
+        meta: { title: '统计报表', icon: 'TrendCharts', accessible: auth => reportDomains(auth).length > 0 }
+      },
+      {
+        path: 'workflow/monitor',
+        name: 'WorkflowMonitor',
+        component: () => import('@/views/workflow/WorkflowMonitor.vue'),
+        meta: {
+          title: '领导管理',
+          allPerms: [PERM.SHIFT_QUERY, PERM.MONITOR_QUERY],
+          anyRole: ['超级管理员', '厂长', '生产经理', '车间主任'],
+          icon: 'DataBoard'
+        }
+      },
+      {
         path: 'workflow',
         name: 'WorkflowSchedule',
         component: () => import('@/views/workflow/WorkflowSchedule.vue'),
@@ -133,11 +151,19 @@ router.beforeEach((to) => {
   }
 
   // 入口权限只做可见性拦截；越权访问仍由服务端返回 403。
-  if (to.meta.perm && !auth.has(to.meta.perm)) {
+  if (!canEnter(auth, to.meta)) {
     return { name: 'Workbench' }
   }
   return true
 })
+
+/** 侧栏、工作台和直接访问共用同一入口条件，单独的维修主管岗位不授予领导管理入口。 */
+function canEnter(auth, meta = {}) {
+  return (!meta.perm || auth.has(meta.perm)) &&
+    (!meta.allPerms || auth.hasAll(meta.allPerms)) &&
+    (!meta.anyRole || meta.anyRole.some(role => auth.roles.includes(role))) &&
+    (!meta.accessible || meta.accessible(auth))
+}
 
 // 侧边栏菜单：按当前账号权限过滤，隐藏详情类路由。
 export function menuItems() {
@@ -145,8 +171,7 @@ export function menuItems() {
   const root = routes.find((route) => route.path === '/')
   return (root?.children ?? []).filter((child) => {
     if (child.meta?.hidden) return false
-    if (!child.meta?.perm) return true
-    return auth.has(child.meta.perm)
+    return canEnter(auth, child.meta)
   })
 }
 

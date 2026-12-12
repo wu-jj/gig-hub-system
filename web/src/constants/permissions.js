@@ -66,6 +66,8 @@ export const PERM = {
   SHIFT_QUERY: 100216,
   SHIFT_MANAGE: 100217,
   REPORTING_MANAGE: 100218,
+  MONITOR_QUERY: 100219,
+  WORKFLOW_RULE_MANAGE: 100220,
 
   // 采购支线
   PURCHASE_APPLY: 100301,
@@ -84,7 +86,12 @@ export const PERM = {
   MESSAGE_QUERY: 100501,
   MESSAGE_READ: 100502,
   TODO_QUERY: 100503,
-  AUDIT_QUERY: 100504
+  AUDIT_QUERY: 100504,
+
+  // 统计与报表
+  DEBUG_REPORT: 100601,
+  REPAIR_REPORT: 100602,
+  REPORT_EXPORT: 100603
 }
 
 export const PERM_LABEL = {
@@ -142,6 +149,8 @@ export const PERM_LABEL = {
   100216: '排班与汇报关系查询',
   100217: '维护排班',
   100218: '维护汇报关系',
+  100219: '领导监控与流程规则查询',
+  100220: '维护车间流程规则',
   100301: '采购申请与重提',
   100302: '采购任一审批',
   100303: '登记采购',
@@ -154,5 +163,8 @@ export const PERM_LABEL = {
   100501: '站内消息查询',
   100502: '站内消息已读',
   100503: '待办查询',
-  100504: '审计流水查询'
+  100504: '审计流水查询',
+  100601: '调试统计查询',
+  100602: '维修与采购统计查询',
+  100603: '统计报表导出'
 }

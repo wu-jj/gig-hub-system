@@ -92,17 +92,7 @@ public class AttachmentService {
         if (null != clientRecordId) {
             Optional<Attachment> existing = attachmentRepository.findByBizTypeAndClientRecordId(bizType, clientRecordId);
             if (existing.isPresent()) {
-                Attachment original = existing.get();
-                // 离线重试只能取回本人同一单据、轮次、阶段的既有结果，不能跨单复用客户端编号。
-                if (!operator.userId().equals(original.getUploaderId()) || !bizNo.equals(original.getBizNo())
-                        || stage != original.getStage() || !Objects.equals(command.roundNo(), original.getRoundNo())
-                        || !Objects.equals(command.dispatchNo(), original.getDispatchNo())
-                        || !Objects.equals(command.purchaseVersion(), original.getPurchaseVersion())
-                        || !Objects.equals(relatedOriginalNo, original.getRelatedOriginalNo())) {
-                    throw new BusinessConflictException("客户端照片编号已用于其他上传，请刷新后核对");
-                }
-                attachmentAccessService.requireReadable(operator, bizType, bizNo);
-                return AttachmentDTO.of(original);
+                return replay(existing.get(), command, operator, bizType, bizNo, stage, relatedOriginalNo);
             }
         }
         if (stage.isSupplement()) {
@@ -110,6 +100,18 @@ public class AttachmentService {
         }
         List<AttachmentBizHandler> handlers = resolveHandlers(bizType, stage);
         handlers.forEach(handler -> handler.validate(command, operator));
+        if (handlers.stream().anyMatch(AttachmentBizHandler::singlePerRound)) {
+            // 同轮首张上传也须串行。另一请求可能在等待轮次锁期间成功，分配单号和写文件前再查一次。
+            Optional<Attachment> confirmed = attachmentRepository.findFirstByBizTypeAndBizNoAndStageAndRoundNo(
+                    bizType, bizNo, stage, command.roundNo());
+            if (confirmed.isPresent()) {
+                Attachment original = confirmed.get();
+                if (clientRecordId != null && clientRecordId.equals(original.getClientRecordId())) {
+                    return replay(original, command, operator, bizType, bizNo, stage, relatedOriginalNo);
+                }
+                throw new BusinessConflictException("本轮检验佐证照最多一张，请刷新后查看已确认的照片");
+            }
+        }
 
         String attachmentNo = sequenceService.nextAttachmentNo();
         String objectKey = buildObjectKey(bizType, attachmentNo, file.getOriginalFilename());
@@ -174,6 +176,20 @@ public class AttachmentService {
     // ------------------------------------------------------------------
     // 内部方法
     // ------------------------------------------------------------------
+
+    /** 离线重传和并发重传共用校验，均只能取回本人同一单据、轮次、阶段的原凭证。 */
+    private AttachmentDTO replay(Attachment original, AttachmentUploadCommand command, OperatorContext operator,
+                                 AttachmentBizType bizType, String bizNo, AttachmentStage stage, String relatedOriginalNo) {
+        if (!operator.userId().equals(original.getUploaderId()) || !bizNo.equals(original.getBizNo())
+                || stage != original.getStage() || !Objects.equals(command.roundNo(), original.getRoundNo())
+                || !Objects.equals(command.dispatchNo(), original.getDispatchNo())
+                || !Objects.equals(command.purchaseVersion(), original.getPurchaseVersion())
+                || !Objects.equals(relatedOriginalNo, original.getRelatedOriginalNo())) {
+            throw new BusinessConflictException("客户端照片编号已用于其他上传，请刷新后核对");
+        }
+        attachmentAccessService.requireReadable(operator, bizType, bizNo);
+        return AttachmentDTO.of(original);
+    }
 
     private Attachment requireReadable(String attachmentNo) {
         OperatorContext operator = currentOperatorService.current();

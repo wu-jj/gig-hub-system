@@ -15,6 +15,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.withResumed
 import androidx.navigation.NavHostController
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -38,7 +39,12 @@ import com.scxd.gig.app.ui.debug.DebugListScreen
 import com.scxd.gig.app.ui.debug.DebugListViewModel
 import com.scxd.gig.app.ui.home.HomeScreen
 import com.scxd.gig.app.ui.home.HomeViewModel
-import com.scxd.gig.app.ui.home.WorkbenchBottomNavigation
+import com.scxd.gig.app.ui.common.LocalWorkshopHeader
+import com.scxd.gig.app.ui.common.WorkshopHeader
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.scxd.gig.app.ui.home.WorkbenchScreen
 import com.scxd.gig.app.ui.home.WorkbenchViewModel
 import com.scxd.gig.app.ui.inspection.InspectionHistoryScreen
@@ -69,6 +75,9 @@ import com.scxd.gig.app.ui.repair.RepairDetailViewModel
 import com.scxd.gig.app.ui.repair.RepairListScreen
 import com.scxd.gig.app.ui.repair.RepairListViewModel
 import com.scxd.gig.app.ui.statistics.StatisticsScreen
+import com.scxd.gig.app.ui.statistics.StatisticsViewModel
+import com.scxd.gig.app.ui.monitor.MonitorScreen
+import com.scxd.gig.app.ui.monitor.MonitorViewModel
 import com.scxd.gig.app.ui.todo.DirectorTasksScreen
 import com.scxd.gig.app.ui.todo.DirectorTasksViewModel
 import com.scxd.gig.app.ui.todo.TodoListScreen
@@ -88,7 +97,6 @@ import kotlinx.coroutines.flow.first
 @Composable
 fun AppNavHost(container: AppContainer) {
     val navController = rememberNavController()
-    val context = LocalContext.current
     val currentEntry by navController.currentBackStackEntryAsState()
     val route = currentEntry?.destination?.route
     val inbox = rememberForegroundInbox(container, route)
@@ -102,6 +110,22 @@ fun AppNavHost(container: AppContainer) {
         }
     }
 
+    val currentUser by container.sessionStore.userFlow.collectAsStateWithLifecycle(container.sessionStore.user)
+    val header = workshopHeader(currentUser, currentEntry?.tabRoute(), inbox.snapshot, navController)
+    CompositionLocalProvider(LocalWorkshopHeader provides header) {
+        WorkshopDestinations(container, navController, startDestination, inbox)
+    }
+}
+
+/** 所有入口使用同一会话和消息快照，切换账号不会复用上一位员工的姓名或角标。 */
+@Composable
+private fun WorkshopDestinations(
+    container: AppContainer,
+    navController: NavHostController,
+    startDestination: String,
+    inbox: ForegroundInbox
+) {
+    val context = LocalContext.current
     NavHost(navController = navController, startDestination = startDestination) {
 
         composable(Routes.LOGIN) {
@@ -122,45 +146,57 @@ fun AppNavHost(container: AppContainer) {
             )
         }
 
-        composable(Routes.HOME) {
-            val viewModel: HomeViewModel = viewModel(
-                factory = containerFactory(container) {
-                    HomeViewModel(
-                        it.sessionStore,
-                        it.notificationRepository,
-                        it.attachmentRepository,
-                        it.purchaseRepository
-                    )
-                }
-            )
+        composable(Routes.HOME) { entry ->
+            val viewModel = homeViewModel(container, entry)
             val notices = inbox.snapshot
             ApplyInboxCounts(inbox, viewModel)
             val user = container.sessionStore.user
             if (user != null && user.hasDirectorWorkbench()) {
-                val workbench: WorkbenchViewModel = viewModel(
-                    factory = containerFactory(container) {
-                        WorkbenchViewModel(user, it.workbenchRepository, it.catalogRepository, buildList {
-                            if (user.hasPermission(Perm.DEBUG_CANDIDATES)) add(it.debugRepository::candidates)
-                            if (user.hasPermission(Perm.REPAIR_CANDIDATES)) add(it.repairRepository::candidates)
-                        })
-                    }
-                )
+                val workbench = directorViewModel(container, entry, user)
                 RefreshDirector(inbox, viewModel, workbench, workbench::refresh)
                 WorkbenchScreen(
                     receiptCount = notices.receiptCount ?: 0L,
                     user = user,
                     viewModel = workbench,
                     homeViewModel = viewModel,
-                    onNavigate = { route -> navController.navigate(route) }
+                    onNavigate = { route ->
+                        if (user.isNavigationTab(route)) navController.switchTab(route)
+                        else navController.navigate(route) { launchSingleTop = true }
+                    }
                 )
             } else {
+                // 首次进入直达本岗位任务列表。返回工作台后仍能使用其他已授权入口。
+                val initial = user?.initialTaskRoute()
+                var entered by rememberSaveable(user?.userId) { mutableStateOf(false) }
+                if (!entered && initial != null) {
+                    LaunchedEffect(initial) {
+                        entered = true
+                        navController.navigate(initial) { launchSingleTop = true }
+                    }
+                    return@composable
+                }
                 HomeScreen(
                     receiptCount = notices.receiptCount ?: 0L,
                     viewModel = viewModel,
                     onNavigate = { route -> navController.navigate(route) },
-                    onProfile = { navController.navigate(Routes.PROFILE) },
                     bottomBar = { RoleTabs(container, navController, Routes.HOME) }
                 )
+            }
+        }
+
+        composable(Routes.MONITOR) {
+            val current by container.sessionStore.userFlow.collectAsStateWithLifecycle(container.sessionStore.user)
+            val user = current
+            if (user != null && user.canMonitor()) {
+                val monitor: MonitorViewModel = viewModel(
+                    key = "monitor-${user.userId}",
+                    factory = containerFactory(container) { MonitorViewModel(it.workflowRepository, user.workshopId) }
+                )
+                MonitorScreen(monitor, user, { navController.popBackStack() }, navController::openBiz) {
+                    RoleTabs(container, navController, Routes.MONITOR)
+                }
+            } else {
+                LaunchedEffect(Unit) { navController.popBackStack() }
             }
         }
 
@@ -194,7 +230,12 @@ fun AppNavHost(container: AppContainer) {
             )
             RefreshOnChange(viewModel.state, { inbox.snapshot.messages },
                 { it.list.loading || it.list.loadingMore }, viewModel::refresh)
+            val pendingPhotos by remember(container) { container.attachmentRepository.observePendingCount() }
+                .collectAsStateWithLifecycle(0)
             MessageListScreen(
+                pendingPhotos = pendingPhotos,
+                unreadCount = inbox.snapshot.messages?.totalElements,
+                onPendingPhotos = { navController.navigate(Routes.PENDING_PHOTOS) },
                 viewModel = viewModel,
                 onBack = { navController.popBackStack() },
                 onOpen = { bizType, bizNo -> navController.openBiz(bizType, bizNo) },
@@ -223,31 +264,29 @@ fun AppNavHost(container: AppContainer) {
             }
         }
 
-        composable(Routes.DIRECTOR_STATISTICS) {
-            val user = container.sessionStore.user
-            if (user?.hasDirectorWorkbench() == true) {
-                StatisticsHub(
-                    onNavigate = { navController.navigate(it) },
-                    bottomBar = { DirectorTabs(container, navController, inbox, Routes.DIRECTOR_STATISTICS) }
-                )
-            }
-        }
-
         composable(
             route = Routes.STATISTICS_PATTERN,
             arguments = listOf(navArgument("type") { type = NavType.StringType })
         ) { entry ->
             val type = entry.arguments?.getString("type").orEmpty()
-            if (container.sessionStore.user?.canViewStatistics(type) == true) {
+            val current by container.sessionStore.userFlow.collectAsStateWithLifecycle(container.sessionStore.user)
+            val user = current
+            if (user != null && user.canViewStatistics(type)) {
+                val statistics: StatisticsViewModel = viewModel(
+                    key = "statistics-${user.userId}-$type",
+                    factory = containerFactory(container) { StatisticsViewModel(it.statisticsRepository, type) }
+                )
                 StatisticsScreen(
-                    container.apiClient, type,
+                    statistics, type, user,
                     onOrderClick = { bizType, no -> navController.openBiz(bizType, no) },
                     onBack = { navController.popBackStack() },
                     bottomBar = {
-                        DirectorTabs(container, navController, inbox, Routes.DIRECTOR_STATISTICS)
+                        DirectorTabs(container, navController, inbox, Routes.statistics(type))
                         RoleTabs(container, navController, Routes.statistics(type))
                     }
                 )
+            } else {
+                LaunchedEffect(Unit) { navController.popBackStack() }
             }
         }
 
@@ -279,7 +318,6 @@ fun AppNavHost(container: AppContainer) {
                 onBack = { navController.popBackStack() },
                 onOpen = { bizType, bizNo -> navController.openBiz(bizType, bizNo) },
                 bottomBar = {
-                    DirectorTabs(container, navController, inbox, Routes.TODOS)
                     RoleTabs(container, navController, Routes.TODOS)
                 }
             )
@@ -349,7 +387,12 @@ fun AppNavHost(container: AppContainer) {
             DebugCreateScreen(
                 viewModel = viewModel,
                 onBack = { navController.popBackStack() },
-                onCreated = { navController.navigate(Routes.debugDetail(it)) }
+                // 查看新单后返回来源页，避免再次显示已失效的创建结果或重复提交表单。
+                onCreated = { number ->
+                    navController.navigate(Routes.debugDetail(number)) {
+                        popUpTo(Routes.DEBUG_CREATE) { inclusive = true }
+                    }
+                }
             )
         }
 
@@ -442,7 +485,12 @@ fun AppNavHost(container: AppContainer) {
             RepairCreateScreen(
                 viewModel = viewModel,
                 onBack = { navController.popBackStack() },
-                onCreated = { navController.navigate(Routes.repairDetail(it)) }
+                // 查看新单后返回来源页，避免再次显示已失效的创建结果或重复提交表单。
+                onCreated = { number ->
+                    navController.navigate(Routes.repairDetail(number)) {
+                        popUpTo(Routes.REPAIR_CREATE) { inclusive = true }
+                    }
+                }
             )
         }
 
@@ -485,12 +533,12 @@ fun AppNavHost(container: AppContainer) {
                 ) return@composable
                 val initialStatus = when (route) {
                     Routes.PURCHASE_APPROVALS -> "PENDING_APPROVAL"
-                    Routes.PURCHASE_FOLLOW -> "APPROVED"
                     else -> null
                 }
                 val viewModel: PurchaseListViewModel = viewModel(
                     factory = containerFactory(container) {
-                        PurchaseListViewModel(it.purchaseRepository, it.sessionStore, initialStatus, it.repairRepository)
+                        PurchaseListViewModel(it.purchaseRepository, it.sessionStore, initialStatus, it.repairRepository,
+                            followOnly = route == Routes.PURCHASE_FOLLOW)
                     }
                 )
                 PurchaseListScreen(
@@ -571,7 +619,12 @@ fun AppNavHost(container: AppContainer) {
                 repairNo = repairNo,
                 roundNo = roundNo,
                 onBack = { navController.popBackStack() },
-                onCreated = { navController.navigate(Routes.purchaseDetail(it)) }
+                // 查看新单后返回来源页，避免再次显示已失效的创建结果或重复提交表单。
+                onCreated = { number ->
+                    navController.navigate(Routes.purchaseDetail(number)) {
+                        popUpTo(Routes.PURCHASE_APPLY) { inclusive = true }
+                    }
+                }
             )
         }
 
@@ -672,14 +725,43 @@ private fun RefreshDirector(
         { state -> state.groupsLoading || state.datePages.values.any { it.loading } }, refreshOrders)
 }
 
+/** 统一使用首页栈项及显式构造工厂。进程恢复可能先显示统计、消息或待办，此时首页还未组合。 */
 @Composable
-private fun RoleTabs(container: AppContainer, navController: NavHostController, selected: String) {
-    RoleNavigation(container.sessionStore.user, selected) { route ->
-        navController.navigate(route) {
+private fun homeViewModel(container: AppContainer, entry: NavBackStackEntry): HomeViewModel =
+    viewModel(entry, factory = containerFactory(container) {
+        HomeViewModel(it.sessionStore, it.notificationRepository, it.attachmentRepository, it.purchaseRepository)
+    })
+
+/** 主任的筛选和展开状态由首页持有，子页仅刷新计数。 */
+@Composable
+private fun directorViewModel(container: AppContainer, entry: NavBackStackEntry, user: UserVo): WorkbenchViewModel =
+    viewModel(entry, factory = containerFactory(container) {
+        WorkbenchViewModel(user, it.workbenchRepository, it.catalogRepository, buildList {
+            if (user.hasPermission(Perm.DEBUG_CANDIDATES)) add(it.debugRepository::candidates)
+            if (user.hasPermission(Perm.REPAIR_CANDIDATES)) add(it.repairRepository::candidates)
+        })
+    })
+
+/** 取到统计类型后再比较路由，防止兼岗账号在调试和维修统计之间误命中。 */
+private fun NavBackStackEntry.tabRoute(): String? = navigationRoute(destination.route, arguments?.getString("type"))
+
+/** 底栏切换与从顶栏打开消息分开处理，以便返回之前的统计筛选和下钻位置。 */
+private fun NavHostController.switchTab(route: String) {
+    val current = currentBackStackEntry ?: return
+    when {
+        route == current.tabRoute() -> return
+        route == Routes.HOME -> popBackStack(Routes.HOME, inclusive = false)
+        route == previousBackStackEntry?.tabRoute() -> popBackStack()
+        else -> navigate(route) {
             popUpTo(Routes.HOME)
             launchSingleTop = true
         }
     }
+}
+
+@Composable
+private fun RoleTabs(container: AppContainer, navController: NavHostController, selected: String) {
+    RoleNavigation(container.sessionStore.user, selected, navController::switchTab)
 }
 
 /** 切换主任底栏时保留工作台栈项，避免重新创建筛选和展开状态。 */
@@ -691,10 +773,19 @@ private fun DirectorTabs(
     selected: String
 ) {
     val user = container.sessionStore.user ?: return
-    if (!user.hasDirectorWorkbench()) return
-    val entry = remember(navController) { navController.getBackStackEntry(Routes.HOME) }
-    val home: HomeViewModel = viewModel(entry)
-    val workbench: WorkbenchViewModel = viewModel(entry)
+    if (!user.hasDirectorWorkbench() || !user.isNavigationTab(selected)) return
+    val currentEntry by navController.currentBackStackEntryAsState()
+    val entry = remember(currentEntry, navController, user.userId) {
+        // 会话失效清栈时，退出动画中的旧页面可能已经找不到首页。
+        try {
+            navController.getBackStackEntry(Routes.HOME)
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+    } ?: return
+    if (entry.lifecycle.currentState == Lifecycle.State.DESTROYED) return
+    val home = homeViewModel(container, entry)
+    val workbench = directorViewModel(container, entry, user)
     ApplyInboxCounts(inbox, home)
     RefreshDirector(inbox, home, workbench, workbench::refreshCounts)
     val homeState by home.state.collectAsStateWithLifecycle()
@@ -709,16 +800,7 @@ private fun DirectorTabs(
         unreadMessages = homeState.unreadMessages,
         pendingTodos = workbenchState.prepCount + homeState.directorReviewTodos,
         selected = selected,
-        onNavigate = { route ->
-            if (route == Routes.HOME) {
-                navController.popBackStack(Routes.HOME, inclusive = false)
-            } else {
-                navController.navigate(route) {
-                    popUpTo(Routes.HOME)
-                    launchSingleTop = true
-                }
-            }
-        }
+        onNavigate = navController::switchTab
     )
 }
 
@@ -730,7 +812,7 @@ internal fun UserVo.canViewStatistics(type: String): Boolean = when (type) {
     else -> false
 }
 
-private fun UserVo.hasDirectorWorkbench(): Boolean =
+internal fun UserVo.hasDirectorWorkbench(): Boolean =
     hasRole(Roles.WORKSHOP_DIRECTOR) && hasPermission(Perm.DEBUG_QUERY) && hasPermission(Perm.REPAIR_QUERY)
 
 /** 清空返回栈并回到登录页。 */

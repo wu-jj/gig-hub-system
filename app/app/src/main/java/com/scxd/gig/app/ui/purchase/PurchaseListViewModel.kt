@@ -3,6 +3,11 @@ package com.scxd.gig.app.ui.purchase
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.scxd.gig.app.core.constant.Perm
+import com.scxd.gig.app.core.util.TimeUtil
+import com.scxd.gig.app.data.model.PageResult
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import com.scxd.gig.app.core.session.SessionStore
 import com.scxd.gig.app.data.model.PurchaseOrderDto
 import com.scxd.gig.app.data.model.PurchaseQueryBody
@@ -29,7 +34,8 @@ class PurchaseListViewModel(
     private val repository: PurchaseRepository,
     private val sessionStore: SessionStore,
     initialStatus: String? = null,
-    private val repairRepository: RepairRepository
+    private val repairRepository: RepairRepository,
+    private val followOnly: Boolean = false
 ) : ViewModel() {
 
     data class UiState(
@@ -111,11 +117,23 @@ class PurchaseListViewModel(
         }
 
         viewModelScope.launch {
-            val response = repository.query(body, page, PAGE_SIZE)
+            val allFollow = followOnly && body.status == null
+            val response = if (allFollow) {
+                // 接口只接受一个状态，三组按同一页号并行读取。任一失败则保留原页并整体重试。
+                val parts = coroutineScope {
+                    FOLLOW_STATUSES.map { status ->
+                        async { repository.query(body.copy(status = status, latestOnly = true), page, PAGE_SIZE) }
+                    }.awaitAll()
+                }
+                runCatching { mergeFollowPage(parts.map { it.getOrThrow() }, page, PAGE_SIZE) }
+            } else repository.query(body, page, PAGE_SIZE)
             if (request != generation) return@launch
             response
                 .onSuccess { result ->
-                    _state.update { it.copy(list = it.list.withPage(result, page)) }
+                    _state.update {
+                        val merged = it.list.withPage(result, page)
+                        it.copy(list = if (allFollow) merged.sortFollowOrders() else merged)
+                    }
                 }
                 .onFailure { error ->
                     _state.update {
@@ -129,3 +147,25 @@ class PurchaseListViewModel(
         const val PAGE_SIZE = 20
     }
 }
+
+/** 采购跟进只包含待登记、在采购和待领用的最新版本。 */
+internal val FOLLOW_STATUSES = setOf("APPROVED", "PROCURING", "ARRIVED")
+
+/** 总数累加，页数取最长的一组。短组读完后继续取长组，避免漏掉其余日期。 */
+internal fun mergeFollowPage(
+    parts: List<PageResult<PurchaseOrderDto>>, page: Int, pageSize: Int
+): PageResult<PurchaseOrderDto> {
+    val rows = parts.flatMap { it.content }
+    val pages = parts.maxOfOrNull { it.totalPages } ?: 0
+    return PageResult(
+        content = rows, totalElements = parts.sumOf { it.totalElements }, totalPages = pages,
+        number = page - 1, size = pageSize * parts.size, first = page == 1,
+        last = page >= pages, numberOfElements = rows.size, empty = rows.isEmpty()
+    )
+}
+
+/** 各状态的日期范围不同，追加后需全量重排。同一采购单跨状态翻页时以较新读取的记录为准。 */
+internal fun PagedState<PurchaseOrderDto>.sortFollowOrders(): PagedState<PurchaseOrderDto> =
+    copy(items = items.associateBy { it.purchaseNo }.values
+        .sortedWith(compareByDescending<PurchaseOrderDto> { TimeUtil.parse(it.submittedAt) }
+            .thenByDescending { it.purchaseNo }))

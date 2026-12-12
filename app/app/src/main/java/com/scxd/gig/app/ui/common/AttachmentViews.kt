@@ -227,7 +227,8 @@ fun PendingPhotoCard(
     record: PendingPhotoEntity,
     repository: AttachmentRepository,
     onRetry: () -> Unit,
-    onDiscard: () -> Unit
+    onDiscard: () -> Unit,
+    enabled: Boolean = true
 ) {
     var bitmap by remember(record.clientRecordId, record.filePath) {
         mutableStateOf<Bitmap?>(null)
@@ -303,9 +304,9 @@ fun PendingPhotoCard(
                 Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (!rejected) {
-                        TextButton(onClick = onRetry) { Text("重试") }
+                        TextButton(onClick = onRetry, enabled = enabled) { Text("重试") }
                     }
-                    TextButton(onClick = onDiscard) { Text("放弃") }
+                    TextButton(onClick = onDiscard, enabled = enabled) { Text("放弃") }
                 }
             }
         }

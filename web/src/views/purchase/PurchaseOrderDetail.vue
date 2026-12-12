@@ -30,23 +30,23 @@
               {{ order.repairNo }}
             </el-button>
           </el-descriptions-item>
-          <el-descriptions-item label="申请维修员">{{ order.requesterSnapshot || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="申请维修员">{{ personName(order.requesterSnapshot) }}</el-descriptions-item>
           <el-descriptions-item label="申请时间">{{ formatDateTime(order.submittedAt) }}</el-descriptions-item>
           <el-descriptions-item label="物品行数">{{ order.itemCount ?? 0 }}</el-descriptions-item>
           <el-descriptions-item label="业务版本">{{ order.businessVersion ?? '-' }}</el-descriptions-item>
           <el-descriptions-item label="审批决定">
             <StatusTag :map="PURCHASE_APPROVAL_RESULT" :value="order.approvalResult" />
           </el-descriptions-item>
-          <el-descriptions-item label="审批人">{{ order.approvalSnapshot || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="审批人">{{ personName(order.approvalSnapshot) }}</el-descriptions-item>
           <el-descriptions-item label="审批时间">{{ formatDateTime(order.approvalAt) }}</el-descriptions-item>
           <el-descriptions-item label="审批原因" :span="3">{{ order.approvalReason || '-' }}</el-descriptions-item>
-          <el-descriptions-item label="采购经办">{{ order.procuringSnapshot || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="采购经办">{{ personName(order.procuringSnapshot) }}</el-descriptions-item>
           <el-descriptions-item label="采购登记时间">{{ formatDateTime(order.procuringAt) }}</el-descriptions-item>
           <el-descriptions-item label="采购说明">{{ order.procuringDescription || '-' }}</el-descriptions-item>
-          <el-descriptions-item label="到货登记人">{{ order.arrivedSnapshot || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="到货登记人">{{ personName(order.arrivedSnapshot) }}</el-descriptions-item>
           <el-descriptions-item label="到货时间">{{ formatDateTime(order.arrivedAt) }}</el-descriptions-item>
           <el-descriptions-item label="到货凭证">{{ arrivedCount }} 张</el-descriptions-item>
-          <el-descriptions-item label="领用人">{{ order.receivedSnapshot || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="领用人">{{ personName(order.receivedSnapshot) }}</el-descriptions-item>
           <el-descriptions-item label="领用时间">{{ formatDateTime(order.receivedAt) }}</el-descriptions-item>
           <el-descriptions-item label="领用说明">由原申请维修员在 App 端确认</el-descriptions-item>
         </el-descriptions>
@@ -109,7 +109,7 @@
             <template #default="{ row }">{{ row.approvalReason || '-' }}</template>
           </el-table-column>
           <el-table-column prop="approvalSnapshot" label="审批人" min-width="140">
-            <template #default="{ row }">{{ row.approvalSnapshot || '-' }}</template>
+            <template #default="{ row }">{{ personName(row.approvalSnapshot) }}</template>
           </el-table-column>
           <el-table-column label="申请时间" width="170">
             <template #default="{ row }">{{ formatDateTime(row.submittedAt) }}</template>
@@ -252,7 +252,7 @@ import { PERM } from '@/constants/permissions'
 import { PURCHASE_APPROVAL_RESULT, PURCHASE_STATUS } from '@/constants/enums'
 import { approvePurchase, arrivePurchase, procurePurchase, purchaseDetail } from '@/api/purchase'
 import { newRequestId } from '@/utils/request-id'
-import { formatDateTime } from '@/utils/format'
+import { formatDateTime, personName } from '@/utils/format'
 import StatusTag from '@/components/StatusTag.vue'
 import AttachmentGallery from '@/components/AttachmentGallery.vue'
 import AttachmentUploader from '@/components/AttachmentUploader.vue'

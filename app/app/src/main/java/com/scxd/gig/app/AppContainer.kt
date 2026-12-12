@@ -16,6 +16,8 @@ import com.scxd.gig.app.data.repository.NotificationRepository
 import com.scxd.gig.app.data.repository.PurchaseRepository
 import com.scxd.gig.app.data.repository.RepairRepository
 import com.scxd.gig.app.data.repository.WorkbenchRepository
+import com.scxd.gig.app.data.repository.WorkflowRepository
+import com.scxd.gig.app.data.repository.StatisticsRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -46,6 +48,8 @@ class AppContainer(private val application: Application) {
     val notificationRepository = NotificationRepository(apiClient)
     val catalogRepository = CatalogRepository(apiClient)
     val workbenchRepository = WorkbenchRepository(apiClient)
+    val workflowRepository = WorkflowRepository(apiClient)
+    val statisticsRepository = StatisticsRepository(apiClient)
     private val legacyPhotoDatabase by lazy {
         Room.databaseBuilder(application, AppDatabase::class.java, "gig-hub.db").build()
     }

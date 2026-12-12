@@ -1,5 +1,6 @@
 package com.scxd.gig.app.ui.todo
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -11,10 +12,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
+import com.scxd.gig.app.ui.debug.OrderFilters
+import com.scxd.gig.app.ui.debug.OrderListHeading
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -51,6 +52,7 @@ private val STATUS_OPTIONS: List<Pair<String?, String>> = listOf(
 private val TYPE_OPTIONS: List<Pair<String?, String>> =
     listOf<Pair<String?, String>>(null to "全部类型") + Labels.TODO_TYPE.toList()
 
+/** 本人待办记录。打开原单不自动触发接单、审批或验收。 */
 @Composable
 fun TodoListScreen(
     viewModel: TodoListViewModel,
@@ -73,42 +75,14 @@ fun TodoListScreen(
                 .padding(padding)
                 .fillMaxSize()
         ) {
-            LazyRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(STATUS_OPTIONS) { option ->
-                    FilterChip(
-                        selected = state.status == option.first,
-                        onClick = { viewModel.onStatusChange(option.first) },
-                        label = { Text(option.second) }
-                    )
-                }
-            }
-            LazyRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(TYPE_OPTIONS) { option ->
-                    FilterChip(
-                        selected = state.type == option.first,
-                        onClick = { viewModel.onTypeChange(option.first) },
-                        label = { Text(option.second) }
-                    )
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-
+            OrderFilters(STATUS_OPTIONS, state.status, viewModel::onStatusChange)
+            OrderFilters(TYPE_OPTIONS, state.type, viewModel::onTypeChange)
             NoticeBanner(
                 text = "查看消息或打开工单不会自动接单，请在工单详情中办理。",
                 tone = Tone.NEUTRAL,
                 modifier = Modifier.padding(horizontal = 14.dp)
             )
-            Spacer(Modifier.height(8.dp))
+            OrderListHeading("个人待办记录", if (list.loaded && list.error == null) "共 ${list.totalElements} 项" else "")
 
             when {
                 list.initialLoading -> LoadingBlock()
@@ -121,7 +95,7 @@ fun TodoListScreen(
                     contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 24.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(list.items, key = { it.todoNo.orEmpty() }) { todo ->
+                    items(list.items.distinctBy { it.todoNo }, key = { it.todoNo.orEmpty() }) { todo ->
                         TodoCard(todo = todo, onClick = { onOpen(todo.bizType, todo.bizNo) })
                     }
                     item {
@@ -147,7 +121,7 @@ private fun TodoCard(todo: TodoDto, onClick: () -> Unit) {
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(12.dp),
         color = if (todo.awaitingReceipt) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surface,
-        tonalElevation = 1.dp
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

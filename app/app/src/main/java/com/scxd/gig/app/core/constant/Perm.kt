@@ -45,6 +45,7 @@ object Perm {
     const val REPAIR_DETAIL = 100208L
     const val REPAIR_CANDIDATES = 100209L
     const val WORKFLOW_SCHEDULE_QUERY = 100216L
+    const val WORKFLOW_MONITOR = 100219L
 
     // 采购支线
     const val PURCHASE_APPLY = 100301L
@@ -141,6 +142,8 @@ object PermNames {
         100216L to "排班与汇报关系查询",
         100217L to "维护排班",
         100218L to "维护汇报关系",
+        100219L to "领导监控与流程规则查询",
+        100220L to "维护车间流程规则",
         100301L to "采购申请与重提",
         100302L to "采购任一审批",
         100303L to "登记采购",

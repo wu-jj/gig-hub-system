@@ -1,6 +1,9 @@
 package com.scxd.gig.app.ui.purchase
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -23,15 +26,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
 import com.scxd.gig.app.core.constant.Labels
 import com.scxd.gig.app.core.constant.Perm
+import com.scxd.gig.app.core.constant.Roles
 import com.scxd.gig.app.core.util.TimeUtil
+import com.scxd.gig.app.core.util.snapshotDisplayName
 import com.scxd.gig.app.data.model.AttachmentDto
 import com.scxd.gig.app.data.model.AuditDto
-import com.scxd.gig.app.data.model.PurchaseItemDto
 import com.scxd.gig.app.data.model.PurchaseOrderDetailDto
 import com.scxd.gig.app.data.model.PurchaseOrderDto
 import com.scxd.gig.app.data.model.UserVo
@@ -54,8 +60,11 @@ import com.scxd.gig.app.ui.common.StatusChip
 import com.scxd.gig.app.ui.common.StatusTone
 import com.scxd.gig.app.ui.common.Tone
 import com.scxd.gig.app.ui.common.groupAttachments
+import com.scxd.gig.app.ui.debug.rememberOrderLocation
+import com.scxd.gig.app.ui.debug.OrderFacts
 
-private data class PurchaseActions(
+/** 采购版本在当前身份下允许展示的操作。 */
+internal data class PurchaseActions(
     val approve: Boolean = false,
     val procure: Boolean = false,
     val arrive: Boolean = false,
@@ -71,28 +80,34 @@ private data class PurchaseActions(
  * 采购单没有"当前轮次"这一层，轮次只挂在维修单上；因此这里不判断轮次，
  * 只按采购子状态与身份给入口，轮次是否匹配由服务端在申请与重提时判定。
  */
-private fun computeActions(detail: PurchaseOrderDetailDto, user: UserVo?): PurchaseActions {
+internal fun computeActions(detail: PurchaseOrderDetailDto, user: UserVo?): PurchaseActions {
     val order = detail.order ?: return PurchaseActions()
+    // 历史版本允许查阅审批和凭证，不能用旧的驳回结果再次发起重提。
+    if (detail.versions.any { (it.version ?: 0) > (order.version ?: 0) }) return PurchaseActions()
     val status = order.status
     val me = user?.userId
-    val isReceiver = me != null && (order.currentReceiverId ?: order.requesterId) == me
-    val isRequester = me != null && order.requesterId == me
+    // 交接尚未指定下一人时，责任人为空，不能回退到原申请人。
+    val isReceiver = me != null && order.currentReceiverId == me
+    val repairer = user?.hasRole(Roles.REPAIRER) == true
+    val supervisor = user?.hasRole(Roles.REPAIR_SUPERVISOR) == true
+    val approver = supervisor || user?.hasRole(Roles.WORKSHOP_DIRECTOR) == true
     val hasPerm = { code: Long -> user?.hasPermission(code) == true }
     val canUpload = hasPerm(Perm.ATTACHMENT_UPLOAD)
     val hasArrivedPhoto = detail.attachments.any { it.stage == STAGE_ARRIVED }
 
     return PurchaseActions(
-        approve = hasPerm(Perm.PURCHASE_APPROVE) && status == "PENDING_APPROVAL",
-        procure = hasPerm(Perm.PURCHASE_PROCURE) && status == "APPROVED",
+        approve = approver && hasPerm(Perm.PURCHASE_APPROVE) && status == "PENDING_APPROVAL",
+        procure = supervisor && hasPerm(Perm.PURCHASE_PROCURE) && status == "APPROVED",
         // 到货动作要求先有到货凭证，这里没有凭证就不给按钮，避免用户白跑一次。
-        arrive = hasPerm(Perm.PURCHASE_ARRIVE) && status == "PROCURING" && hasArrivedPhoto,
-        receive = hasPerm(Perm.PURCHASE_RECEIVE) && status == "ARRIVED" && isReceiver,
-        resubmit = hasPerm(Perm.PURCHASE_APPLY) && status == "REJECTED" && isRequester,
-        evidencePhoto = canUpload && status == "PENDING_APPROVAL" && isRequester,
-        arrivedPhoto = canUpload && status == "PROCURING" && hasPerm(Perm.PURCHASE_ARRIVE)
+        arrive = supervisor && hasPerm(Perm.PURCHASE_ARRIVE) && status == "PROCURING" && hasArrivedPhoto,
+        receive = repairer && hasPerm(Perm.PURCHASE_RECEIVE) && status == "ARRIVED" && isReceiver,
+        resubmit = repairer && hasPerm(Perm.PURCHASE_APPLY) && status == "REJECTED" && isReceiver,
+        evidencePhoto = canUpload && status == "PENDING_APPROVAL" && isReceiver,
+        arrivedPhoto = supervisor && canUpload && status == "PROCURING" && hasPerm(Perm.PURCHASE_ARRIVE)
     )
 }
 
+/** 采购申请按版本展示物品、审批与履约进度，操作仍以服务端校验为准。 */
 @Composable
 fun PurchaseDetailScreen(
     viewModel: PurchaseDetailViewModel,
@@ -106,13 +121,18 @@ fun PurchaseDetailScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val detail = state.detail
     val order = detail?.order
+    val location = rememberOrderLocation()
+    // 离开期间可能发生其他人审批、维修交接或重提，返回后须核对版本和当前领用人。
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        if (detail != null && !state.loading) viewModel.refresh()
+    }
 
     var permissionDenied by remember { mutableStateOf(false) }
 
-    var showApprove by remember { mutableStateOf(false) }
-    var showProcure by remember { mutableStateOf(false) }
-    var showArrive by remember { mutableStateOf(false) }
-    var showReceive by remember { mutableStateOf(false) }
+    var showApprove by remember(order?.businessVersion, order?.currentReceiverId, detail?.versions) { mutableStateOf(false) }
+    var showProcure by remember(order?.businessVersion, order?.currentReceiverId, detail?.versions) { mutableStateOf(false) }
+    var showArrive by remember(order?.businessVersion, order?.currentReceiverId, detail?.versions) { mutableStateOf(false) }
+    var showReceive by remember(order?.businessVersion, order?.currentReceiverId, detail?.versions) { mutableStateOf(false) }
     var viewing by remember { mutableStateOf<AttachmentDto?>(null) }
 
     val capture = rememberPhotoCaptureLauncher(
@@ -137,7 +157,8 @@ fun PurchaseDetailScreen(
 
     Scaffold(
         topBar = {
-            GigTopBar(title = "采购单详情", onBack = onBack, onRefresh = viewModel::refresh)
+            GigTopBar(title = "采购申请", onBack = onBack, onRefresh = viewModel::refresh,
+                subtitle = order?.let { "${it.purchaseNo.orEmpty()} · ${Labels.purchaseStatus(it.status)}" })
         }
     ) { padding ->
         Column(
@@ -145,7 +166,7 @@ fun PurchaseDetailScreen(
                 .padding(padding)
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(14.dp),
+                .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (state.message != null) {
@@ -160,7 +181,7 @@ fun PurchaseDetailScreen(
 
             when {
                 state.loading && detail == null -> LoadingBlock()
-                state.error != null && detail == null ->
+                state.error != null ->
                     ErrorBlock(message = state.error!!, onRetry = viewModel::refresh)
 
                 detail == null || order == null -> ErrorBlock("单据不存在或已被删除")
@@ -169,82 +190,30 @@ fun PurchaseDetailScreen(
                     val purchaseNo = order.purchaseNo.orEmpty()
                     val hasArrivedPhoto = detail.attachments.any { it.stage == STAGE_ARRIVED }
 
-                    SectionCard(title = "单据") {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = purchaseNo.ifEmpty { "-" },
-                                style = MaterialTheme.typography.titleSmall,
-                                modifier = Modifier.weight(1f)
-                            )
-                            StatusChip(
-                                text = Labels.purchaseStatus(order.status),
-                                tone = StatusTone.of(order.status)
-                            )
+                    SectionCard {
+                        Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text("${purchaseNo.ifEmpty { "—" }} · 版本 V${order.version ?: "—"}",
+                                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(detail.items.firstOrNull()?.name ?: order.itemSummary ?: "采购申请",
+                                    fontWeight = FontWeight.Bold, fontSize = 19.sp)
+                                Text("关联 ${order.repairNo ?: "—"}", style = MaterialTheme.typography.bodySmall)
+                            }
+                            StatusChip(Labels.purchaseStatus(order.status), StatusTone.of(order.status))
                         }
                         Spacer(Modifier.height(8.dp))
+                        OrderFacts(
+                            "车间" to location.workshopLabel(order.workshopId),
+                            "申请人" to order.requesterSnapshot.snapshotDisplayName(),
+                            "申请时间" to TimeUtil.display(order.submittedAt),
+                            "版本" to order.version?.let { "V$it" }
+                        )
                         LabeledValue("采购组", order.groupNo)
-                        LabeledValue("版本", order.version?.let { "第 $it 版" })
-                        LabeledValue("上一版本", order.previousPurchaseNo)
-                        LabeledValue("维修单", order.repairNo)
-                        LabeledValue("申请人", order.requesterSnapshot)
-                        LabeledValue("申请时间", TimeUtil.display(order.submittedAt))
-                        LabeledValue("审批结果", Labels.purchaseApprovalResult(order.approvalResult))
-                        LabeledValue("审批人", order.approvalSnapshot)
-                        LabeledValue("审批时间", TimeUtil.display(order.approvalAt))
-                        if (order.status == "REJECTED") {
-                            LabeledValue("驳回原因", order.approvalReason)
-                        }
-                        LabeledValue("采购登记", order.procuringSnapshot)
-                        LabeledValue("登记时间", TimeUtil.display(order.procuringAt))
-                        LabeledValue("采购说明", order.procuringDescription)
-                        LabeledValue("到货登记", order.arrivedSnapshot)
-                        LabeledValue("到货时间", TimeUtil.display(order.arrivedAt))
-                        LabeledValue("领用人", order.receivedSnapshot)
-                        LabeledValue("领用时间", TimeUtil.display(order.receivedAt))
-                        LabeledValue("组日期", TimeUtil.displayDate(order.groupDate))
+                        order.previousPurchaseNo?.let { LabeledValue("上一版本", it) }
+                        order.groupDate?.let { LabeledValue("组日期", TimeUtil.displayDate(it)) }
                     }
 
-                    if (order.status == "REJECTED") {
-                        NoticeBanner(
-                            text = "本版本已被驳回。采购组与版本号在重提时沿用，旧版本会保留在同组里可查。",
-                            tone = Tone.WARNING
-                        )
-                    }
-                    if (order.status == "PROCURING" && !hasArrivedPhoto) {
-                        NoticeBanner(
-                            text = "登记到货前必须至少上传一张到货凭证。",
-                            tone = Tone.WARNING
-                        )
-                    }
-
-                    SectionCard(title = "可执行操作") {
-                        val buttons = buildList {
-                            if (actions.approve) add("审批" to { showApprove = true })
-                            if (actions.procure) add("登记采购" to { showProcure = true })
-                            if (actions.arrive) add("登记到货" to { showArrive = true })
-                            if (actions.receive) add("确认领用" to { showReceive = true })
-                            if (actions.resubmit) {
-                                add(
-                                    "改单重提" to {
-                                        viewModel.prepareResubmit { repairNo, roundNo, rejectedNo ->
-                                            onResubmit(repairNo, roundNo, rejectedNo)
-                                        }
-                                    }
-                                )
-                            }
-                        }
-                        if (buttons.isEmpty()) {
-                            Text(
-                                text = "当前状态下没有可执行的操作。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        } else {
-                            ButtonGrid(buttons = buttons, enabled = !state.submitting)
-                        }
-                    }
-
-                    SectionCard(title = "物品明细（${detail.items.size}）") {
+                    SectionCard(title = "物品明细", trailing = { Text("${detail.items.size} 项", style = MaterialTheme.typography.bodySmall) }) {
                         if (detail.items.isEmpty()) {
                             Text(
                                 text = "没有物品明细。",
@@ -252,53 +221,78 @@ fun PurchaseDetailScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         } else {
-                            detail.items.forEachIndexed { index, item ->
-                                if (index > 0) SectionDivider()
-                                ItemBlock(item)
+                            ItemTableRow(listOf("物品名称", "规格型号", "数量", "用途"), header = true)
+                            detail.items.forEach { item ->
+                                SectionDivider()
+                                ItemTableRow(listOf(item.name, item.specification, "${item.quantity ?: "—"}${item.unit.orEmpty()}", item.purpose))
                             }
                         }
                     }
 
-                    SectionCard(title = "照片") {
-                        val photoButtons = buildList {
-                            if (actions.evidencePhoto) {
-                                add("拍申请佐证" to { startCapture(STAGE_PURCHASE_EVIDENCE, "采购申请佐证") })
-                            }
-                            if (actions.arrivedPhoto) {
-                                add("拍到货凭证" to { startCapture(STAGE_ARRIVED, "采购到货凭证") })
-                            }
-                        }
-                        if (photoButtons.isEmpty()) {
-                            Text(
-                                text = "当前阶段不需要拍照。采购照片只能在申请待审批与采购中两个阶段上传。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                    SectionCard(title = "审批与进度", trailing = { Text("只读留痕", style = MaterialTheme.typography.bodySmall) }) {
+                        if (order.approvalResult == null && order.approvalAt == null) {
+                            Text("尚无审批结论。", style = MaterialTheme.typography.bodySmall)
                         } else {
-                            ButtonGrid(buttons = photoButtons, enabled = !state.uploading)
+                            ProgressLine(Labels.purchaseApprovalResult(order.approvalResult), order.approvalSnapshot,
+                                order.approvalAt, order.approvalReason)
                         }
+                        order.procuringAt?.let { ProgressLine("采购中", order.procuringSnapshot, it, order.procuringDescription) }
+                        order.arrivedAt?.let { ProgressLine("已到货", order.arrivedSnapshot, it) }
+                        order.receivedAt?.let { ProgressLine("已领用", order.receivedSnapshot, it) }
+                    }
 
-                        if (state.uploading) {
-                            Spacer(Modifier.height(8.dp))
-                            NoticeBanner(text = "正在上传照片…", tone = Tone.INFO)
-                        }
+                    if (actions.approve) {
+                        NoticeBanner("主任与维修主管任一审批即生效。你提交后，其他人只能查看结果。", Tone.WARNING)
+                    }
+                    if (order.status == "REJECTED") {
+                        NoticeBanner("本版本已被驳回。重提沿用原采购组，版本号递增，旧版本只读。", Tone.WARNING)
+                    }
+                    if (order.status == "PROCURING" && !hasArrivedPhoto) {
+                        NoticeBanner("登记到货前必须至少上传一张到货凭证。", Tone.WARNING)
+                    }
 
-                        val groups = groupAttachments(detail.attachments)
-                        if (groups.isEmpty()) {
-                            Spacer(Modifier.height(8.dp))
-                            Text(
-                                text = "还没有服务端确认的照片。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        } else {
-                            groups.forEach { group ->
-                                Spacer(Modifier.height(12.dp))
-                                AttachmentGroupSection(
-                                    group = group,
-                                    repository = attachmentRepository,
-                                    onOpen = { viewing = it }
+                    if (actions.arrivedPhoto || actions.evidencePhoto || state.uploading || detail.attachments.isNotEmpty()) {
+                        SectionCard(title = if (actions.arrivedPhoto) "到货凭证" else "照片") {
+                            val photoButtons = buildList {
+                                if (actions.evidencePhoto) {
+                                    add("拍申请佐证" to { startCapture(STAGE_PURCHASE_EVIDENCE, "采购申请佐证") })
+                                }
+                                if (actions.arrivedPhoto) {
+                                    add("拍到货凭证" to { startCapture(STAGE_ARRIVED, "采购到货凭证") })
+                                }
+                            }
+                            if (photoButtons.isEmpty()) {
+                                Text(
+                                    text = "当前阶段不需要拍照。采购照片只能在申请待审批与采购中两个阶段上传。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                            } else {
+                                ButtonGrid(buttons = photoButtons, enabled = state.canAct)
+                            }
+
+                            if (state.uploading) {
+                                Spacer(Modifier.height(8.dp))
+                                NoticeBanner(text = "正在上传照片…", tone = Tone.INFO)
+                            }
+
+                            val groups = groupAttachments(detail.attachments)
+                            if (groups.isEmpty()) {
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    text = "还没有服务端确认的照片。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                groups.forEach { group ->
+                                    Spacer(Modifier.height(12.dp))
+                                    AttachmentGroupSection(
+                                        group = group,
+                                        repository = attachmentRepository,
+                                        onOpen = { viewing = it }
+                                    )
+                                }
                             }
                         }
                     }
@@ -314,6 +308,7 @@ fun PurchaseDetailScreen(
                             state.pendingPhotos.forEach { record ->
                                 PendingPhotoCard(
                                     record = record,
+                                    enabled = !state.submitting && !state.loading && !state.uploading,
                                     repository = attachmentRepository,
                                     onRetry = { viewModel.retryPending(record) },
                                     onDiscard = { viewModel.discardPending(record) }
@@ -323,9 +318,9 @@ fun PurchaseDetailScreen(
                         }
                     }
 
-                    if (detail.versions.isNotEmpty()) {
-                        SectionCard(title = "同组版本（${detail.versions.size}）") {
-                            detail.versions.forEachIndexed { index, version ->
+                    if (detail.versions.size > 1) {
+                        SectionCard(title = "版本历史", trailing = { Text("旧版本只读", style = MaterialTheme.typography.bodySmall) }) {
+                            detail.versions.sortedByDescending { it.version }.forEachIndexed { index, version ->
                                 if (index > 0) SectionDivider()
                                 VersionBlock(
                                     version = version,
@@ -333,6 +328,35 @@ fun PurchaseDetailScreen(
                                     onOpen = { version.purchaseNo?.let(onOpenVersion) }
                                 )
                             }
+                        }
+                    }
+
+                    SectionCard(title = "操作") {
+                        val buttons = buildList {
+                            if (actions.approve) add("审批" to { showApprove = true })
+                            if (actions.procure) add("登记采购" to { showProcure = true })
+                            if (actions.arrive) add("登记到货" to { showArrive = true })
+                            if (actions.receive) add("确认领用" to { showReceive = true })
+                            if (actions.resubmit) {
+                                add(
+                                    "改单重提" to {
+                                        viewModel.prepareResubmit { repairNo, roundNo, rejectedNo ->
+                                            if (navController.currentBackStackEntry == sourceEntry) {
+                                                onResubmit(repairNo, roundNo, rejectedNo)
+                                            }
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                        if (buttons.isEmpty()) {
+                            Text(
+                                text = "当前身份无可执行操作，记录只读。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            ButtonGrid(buttons = buttons, enabled = state.canAct)
                         }
                     }
 
@@ -349,7 +373,7 @@ fun PurchaseDetailScreen(
         }
     }
 
-    if (showApprove) {
+    if (showApprove && state.canAct) {
         PurchaseApproveDialog(
             onConfirm = { result, reason ->
                 showApprove = false
@@ -359,7 +383,7 @@ fun PurchaseDetailScreen(
         )
     }
 
-    if (showProcure) {
+    if (showProcure && state.canAct) {
         ReasonDialog(
             title = "登记采购",
             label = "采购说明",
@@ -374,11 +398,11 @@ fun PurchaseDetailScreen(
         )
     }
 
-    if (showArrive) {
+    if (showArrive && state.canAct) {
         ReasonDialog(
             title = "登记到货",
             label = "到货备注",
-            hint = "登记到货后会通知原申请人并生成领用待办；领用才结束待料。",
+            hint = "登记到货后会通知当前领用人并生成领用待办，领用才结束待料。",
             required = false,
             confirmText = "登记到货",
             onConfirm = { remark ->
@@ -389,11 +413,11 @@ fun PurchaseDetailScreen(
         )
     }
 
-    if (showReceive) {
+    if (showReceive && state.canAct) {
         ReasonDialog(
             title = "确认领用",
             label = "领用备注",
-            hint = "只有原申请人本人可以确认领用；领用后本版本的待料区间结束。",
+            hint = "请确认已领到物品。领用后本版本的待料区间结束。",
             required = false,
             confirmText = "确认领用",
             onConfirm = { remark ->
@@ -413,26 +437,26 @@ fun PurchaseDetailScreen(
     }
 }
 
+/** 列表与表头共用列宽，数量保留服务端的小数精度和原始单位。 */
 @Composable
-private fun ItemBlock(item: PurchaseItemDto) {
-    Column {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "${item.seq ?: "-"} · ${item.name ?: "-"}",
-                style = MaterialTheme.typography.titleSmall,
-                modifier = Modifier.weight(1f)
-            )
-            Text(
-                text = "${item.quantity ?: "-"}${item.unit?.takeIf { it.isNotBlank() }?.let { " $it" } ?: ""}",
-                style = MaterialTheme.typography.bodyMedium
-            )
+private fun ItemTableRow(values: List<String?>, header: Boolean = false) {
+    Row(Modifier.fillMaxWidth().then(if (header) Modifier.background(MaterialTheme.colorScheme.surfaceVariant) else Modifier)) {
+        values.forEachIndexed { index, value ->
+            Text(value?.ifBlank { "—" } ?: "—",
+                modifier = Modifier.weight(if (index == 2) 0.8f else 1f).padding(4.dp),
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = if (header) FontWeight.Bold else FontWeight.Normal)
         }
-        Spacer(Modifier.height(4.dp))
-        LabeledValue("规格", item.specification)
-        LabeledValue("用途", item.purpose)
+    }
+}
+
+/** 按版本展示实际发生的审批、采购、到货和领用记录。 */
+@Composable
+private fun ProgressLine(label: String, snapshot: String?, at: String?, note: String? = null) {
+    Column(Modifier.padding(vertical = 5.dp)) {
+        Text("$label · ${snapshot.snapshotDisplayName() ?: "—"} · ${TimeUtil.display(at)}",
+            style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+        if (!note.isNullOrBlank()) Text(note, style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -452,12 +476,12 @@ private fun VersionBlock(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "第 ${version.version ?: "-"} 版 · ${version.purchaseNo ?: "-"}",
+                text = "V${version.version ?: "-"} · ${version.purchaseNo ?: "-"}",
                 style = MaterialTheme.typography.titleSmall,
                 modifier = Modifier.weight(1f)
             )
             if (current) {
-                StatusChip(text = "当前", tone = Tone.INFO)
+                StatusChip(text = "当前查看", tone = Tone.INFO)
                 Spacer(Modifier.width(6.dp))
             }
             StatusChip(
@@ -466,7 +490,8 @@ private fun VersionBlock(
             )
         }
         Spacer(Modifier.height(4.dp))
-        LabeledValue("申请人", version.requesterSnapshot)
+        version.itemSummary?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+        LabeledValue("申请人", version.requesterSnapshot.snapshotDisplayName())
         LabeledValue("申请时间", TimeUtil.display(version.submittedAt))
         if (!version.approvalReason.isNullOrBlank()) {
             LabeledValue(
@@ -485,7 +510,7 @@ private fun EventBlock(event: AuditDto) {
             style = MaterialTheme.typography.titleSmall
         )
         Spacer(Modifier.height(4.dp))
-        LabeledValue("操作人", event.operatorSnapshot)
+        LabeledValue("操作人", event.operatorSnapshot.snapshotDisplayName())
         LabeledValue("发生时间", TimeUtil.display(event.occurredAt))
         if (!event.previousState.isNullOrBlank() || !event.nextState.isNullOrBlank()) {
             LabeledValue(

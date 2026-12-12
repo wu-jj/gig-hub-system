@@ -66,6 +66,14 @@ public class RosterService {
         return workshopId != null && managedWorkshops(op).contains(workshopId);
     }
 
+    /** 规则维护仅接受生产经理当前有效的车间授权，不能借用其他岗位的管理范围。 */
+    boolean delegatedToManager(OperatorContext op, Long workshopId) {
+        if (!op.has(PRODUCTION_MANAGER)) return false;
+        LocalDateTime now = TimeUtil.now();
+        return lines.findByLeaderIdAndStatus(op.userId(), "ENABLED").stream()
+                .anyMatch(line -> workshopId.equals(line.getWorkshopId()) && line.appliesAt(now));
+    }
+
     /** 按当前班、下一班的顺序选择；无排班的老车间可按派出时间计算应答时限。 */
     public EmployeeShiftSchedule shiftFor(Long employeeId, Long workshopId, LocalDateTime at) {
         return shiftFor(employeeId, workshopId, at, null);

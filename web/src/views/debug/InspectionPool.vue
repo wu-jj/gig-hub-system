@@ -58,7 +58,7 @@
           <el-table-column prop="productModel" label="产品型号" min-width="150" />
           <el-table-column prop="processName" label="工序" min-width="120" />
           <el-table-column prop="assigneeSnapshot" label="调试员" min-width="140">
-            <template #default="{ row }">{{ row.assigneeSnapshot || '-' }}</template>
+            <template #default="{ row }">{{ personName(row.assigneeSnapshot) }}</template>
           </el-table-column>
           <el-table-column label="单据状态" width="110">
             <template #default="{ row }">
@@ -73,7 +73,7 @@
             </template>
           </el-table-column>
           <el-table-column prop="claimedSnapshot" label="领取检验员" min-width="140">
-            <template #default="{ row }">{{ row.claimedSnapshot || '-' }}</template>
+            <template #default="{ row }">{{ personName(row.claimedSnapshot) }}</template>
           </el-table-column>
           <el-table-column label="送检时间" width="170">
             <template #default="{ row }">{{ formatDateTime(row.submittedAt) }}</template>
@@ -106,7 +106,7 @@ import { useAuthStore } from '@/stores/auth'
 import { DEBUG_STATUS } from '@/constants/enums'
 import { inspectionPool } from '@/api/debug'
 import { emptyPage } from '@/api/http'
-import { formatDateTime } from '@/utils/format'
+import { formatDateTime, personName } from '@/utils/format'
 import StatusTag from '@/components/StatusTag.vue'
 
 const auth = useAuthStore()

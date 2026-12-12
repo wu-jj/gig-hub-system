@@ -12,6 +12,7 @@ object Routes {
 
     const val LOGIN = "login"
     const val HOME = "home"
+    const val MONITOR = "workflow/monitor"
     const val PROFILE = "profile"
     const val MESSAGES = "messages"
     const val TODOS = "todos"
@@ -32,7 +33,8 @@ object Routes {
     const val PURCHASE_APPROVALS = "purchase/approvals"
     const val PURCHASE_FOLLOW = "purchase/follow"
     const val DIRECTOR_TODOS = "todos/director"
-    const val DIRECTOR_STATISTICS = "statistics/director"
+    // 主任与调试员共用统计页，主任可在页面内切换维修。
+    const val DIRECTOR_STATISTICS = "statistics/DEBUG"
     const val STATISTICS_PATTERN = "statistics/{type}"
     fun statistics(type: String): String = "statistics/$type"
 

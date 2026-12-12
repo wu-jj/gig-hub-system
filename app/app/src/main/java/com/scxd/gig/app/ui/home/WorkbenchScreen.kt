@@ -28,8 +28,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -65,21 +63,43 @@ import com.scxd.gig.app.ui.common.LoadMoreFooter
 import com.scxd.gig.app.ui.common.LoadingBlock
 import com.scxd.gig.app.ui.common.NoticeBanner
 import com.scxd.gig.app.ui.common.PickerField
-import com.scxd.gig.app.ui.common.StatusChip
+import com.scxd.gig.app.ui.debug.OrderSummary
 import com.scxd.gig.app.ui.common.StatusTone
 import com.scxd.gig.app.ui.common.Tone
 import com.scxd.gig.app.ui.navigation.Routes
-import java.time.LocalDate
+import com.scxd.gig.app.ui.navigation.WorkbenchBottomNavigation
+import com.scxd.gig.app.ui.navigation.canMonitor
+import com.scxd.gig.app.ui.navigation.hasDirectorWorkbench
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.unit.sp
+import androidx.compose.material3.TextButton
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-private val HeaderBlue = Color(0xFF142F4D)
+private val HeaderBlue = Color(0xFF153251)
 private val HeaderMuted = Color(0xFFCDDAE8)
 private val Weekday = DateTimeFormatter.ofPattern("EEE", Locale.SIMPLIFIED_CHINESE)
 
-private data class WorkbenchChoice(val label: String, val route: String)
+/** 派单和附加业务菜单只携带展示名称与已授权的跳转路由。 */
+internal data class WorkbenchChoice(val label: String, val route: String)
+
+/** 主任工作台保留管理入口，进入后再由服务端核验具体车间范围。 */
+internal fun workbenchMenu(user: UserVo): List<WorkbenchChoice> = buildList {
+    if (!user.hasDirectorWorkbench()) return@buildList
+    if (user.canMonitor()) add(WorkbenchChoice("领导管理", Routes.MONITOR))
+    if (user.hasPermission(Perm.PURCHASE_QUERY)) add(WorkbenchChoice("采购", Routes.PURCHASE_LIST))
+    if (user.hasRole(Roles.INSPECTOR) && user.hasPermission(Perm.DEBUG_INSPECTION_POOL)) {
+        add(WorkbenchChoice("待检池", Routes.INSPECTION_POOL))
+    }
+    if (user.hasPermission(Perm.TODO_QUERY)) add(WorkbenchChoice("个人待办记录", Routes.TODOS))
+    add(WorkbenchChoice("待同步照片", Routes.PENDING_PHOTOS))
+}
+
+/** 状态值为空表示查询全部。 */
 private data class WorkbenchStatusChoice(val label: String, val value: WorkbenchStatus?)
 
+/** 主任首页。顶部指标按全车间计数，工单区域跟随类型、状态和组合条件查询。 */
 @Composable
 fun WorkbenchScreen(
     receiptCount: Long,
@@ -147,8 +167,8 @@ fun WorkbenchScreen(
     ) { padding ->
         LazyColumn(
             modifier = Modifier.fillMaxWidth().padding(padding),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (receiptCount > 0) item { PendingReceipts(receiptCount, onNavigate) }
             item {
@@ -174,23 +194,21 @@ fun WorkbenchScreen(
             }
 
             item {
-                PickerField(
-                    label = "组合筛选",
-                    value = state.filters.query(includeDateRange = true).size.takeIf { it > 0 }
-                        ?.let { "已应用 $it 项" } ?: "日期、机台、人员、产品、工序、准备、故障类型和单号",
-                    onClick = { viewModel.loadPeople(); showFilters = true }
-                )
-            }
-
-            item {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("本车间工单", style = MaterialTheme.typography.titleSmall)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("本车间工单", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
                     summary?.let {
-                        Text(
-                            "按日期 · ${it.total} 单",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        val basis = when (state.type) {
+                            WorkbenchOrderType.DEBUG -> "派单日期"
+                            WorkbenchOrderType.REPAIR -> "报修日期"
+                            WorkbenchOrderType.ALL -> "派单 / 报修日期"
+                        }
+                        Text("按$basis · ${it.total} 单", style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    // 组合筛选保留为标题操作，避免额外一整行输入框挤压工单区。
+                    TextButton(onClick = { viewModel.loadPeople(); showFilters = true }) {
+                        val count = state.filters.query(includeDateRange = true).size
+                        Text(if (count == 0) "组合筛选" else "筛选 ($count)", fontSize = 12.sp)
                     }
                 }
             }
@@ -199,7 +217,7 @@ fun WorkbenchScreen(
             when {
                 state.groupsLoading && summary == null -> item { LoadingBlock() }
                 error != null -> item { ErrorBlock(message = error, onRetry = viewModel::refresh) }
-                summary?.groups.isNullOrEmpty() -> item { EmptyBlock("当前筛选下没有工单") }
+                summary?.groups.isNullOrEmpty() -> item { EmptyBlock("暂无匹配工单\n请调整工单类型或状态筛选。") }
                 else -> summary?.groups.orEmpty().forEach { group ->
                     val expanded = state.isExpanded(group.date)
                     item(key = "date-${group.date}") {
@@ -211,7 +229,7 @@ fun WorkbenchScreen(
                     if (expanded) {
                         val page = state.datePages[group.date]
                         items(page?.items.orEmpty(), key = { "${it.type}-${it.orderNo}" }) { order ->
-                            WorkbenchOrderCard(order = order, onOpen = {
+                            WorkbenchOrderCard(order = order, workshop = state.workshopName ?: user.workshopId?.let { "#$it" }, onOpen = {
                                 when (order.type) {
                                     "DEBUG" -> onNavigate(Routes.debugDetail(order.orderNo))
                                     "REPAIR" -> onNavigate(Routes.repairDetail(order.orderNo))
@@ -238,6 +256,10 @@ fun WorkbenchScreen(
                 }
             }
 
+            item {
+                Text("调试单按首次派单日期归组，未派单按创建日期；维修单按报修日期归组。",
+                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             home.error?.let { errorMessage ->
                 item { NoticeBanner(text = errorMessage, tone = Tone.WARNING) }
             }
@@ -311,7 +333,7 @@ private fun WorkbenchHeader(
                         onClick = { onNavigate(Routes.MESSAGES) }
                     )
                 }
-                HeaderButton(label = "车间主任", onClick = { onNavigate(Routes.PROFILE) })
+                HeaderButton(label = "车间主任", role = true, onClick = { onNavigate(Routes.PROFILE) })
                 IconButton(onClick = { showActions = true }) {
                     Icon(Icons.Default.MoreVert, contentDescription = "更多操作")
                     DropdownMenu(expanded = showActions, onDismissRequest = { showActions = false }) {
@@ -319,58 +341,53 @@ private fun WorkbenchHeader(
                             text = { Text("刷新工作台") },
                             onClick = { showActions = false; onRefresh() }
                         )
-                        if (user.hasPermission(Perm.PURCHASE_QUERY)) {
+                        workbenchMenu(user).forEach { item ->
                             DropdownMenuItem(
-                                text = { Text("采购") },
-                                onClick = { showActions = false; onNavigate(Routes.PURCHASE_LIST) }
+                                text = { Text(item.label) },
+                                onClick = { showActions = false; onNavigate(item.route) }
                             )
                         }
-                        if (user.hasRole(Roles.INSPECTOR) && user.hasPermission(Perm.DEBUG_INSPECTION_POOL)) {
-                            DropdownMenuItem(
-                                text = { Text("待检池") },
-                                onClick = { showActions = false; onNavigate(Routes.INSPECTION_POOL) }
-                            )
-                        }
-                        if (user.hasPermission(Perm.TODO_QUERY)) {
-                            DropdownMenuItem(
-                                text = { Text("个人待办记录") },
-                                onClick = { showActions = false; onNavigate(Routes.TODOS) }
-                            )
-                        }
-                        DropdownMenuItem(
-                            text = { Text("待同步照片") },
-                            onClick = { showActions = false; onNavigate(Routes.PENDING_PHOTOS) }
-                        )
                     }
                 }
             }
-            Text("工单工作台", style = MaterialTheme.typography.titleLarge)
+            Text("工单工作台", fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold)
             val identity = listOfNotNull(user.displayLabel.takeIf { it.isNotBlank() }, workshopName).joinToString(" · ")
             if (identity.isNotBlank()) {
-                Text(identity, style = MaterialTheme.typography.bodySmall, color = HeaderMuted)
+                Text(identity, style = MaterialTheme.typography.bodySmall, color = HeaderMuted, modifier = Modifier.padding(top = 4.dp))
             }
         }
     }
 }
 
 @Composable
-private fun HeaderButton(label: String, onClick: () -> Unit, count: Long = 0) {
-    Surface(
-        onClick = onClick,
-        modifier = Modifier.padding(start = 4.dp).heightIn(min = 40.dp),
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
-        color = Color.White.copy(alpha = 0.10f),
-        contentColor = Color.White
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically
+private fun HeaderButton(label: String, onClick: () -> Unit, count: Long = 0, role: Boolean = false) {
+    Box(Modifier.padding(start = 6.dp)) {
+        Surface(
+            onClick = onClick,
+            shape = RoundedCornerShape(if (role) 20.dp else 8.dp),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
+            color = Color.White.copy(alpha = 0.10f),
+            contentColor = Color.White
         ) {
-            Text(label, style = MaterialTheme.typography.labelSmall)
-            if (count > 0) {
-                Text(count.toString(), style = MaterialTheme.typography.labelSmall, color = Color(0xFFFFC599))
+            Row(
+                modifier = Modifier.heightIn(min = 32.dp).padding(horizontal = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (role) {
+                    Surface(shape = RoundedCornerShape(5.dp), color = Color.White.copy(alpha = 0.18f)) {
+                        Text("主", modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                            style = MaterialTheme.typography.labelSmall, color = Color.White)
+                    }
+                }
+                Text(label, style = MaterialTheme.typography.labelMedium)
+            }
+        }
+        if (count > 0) {
+            Surface(Modifier.align(Alignment.TopEnd).offset(x = 4.dp, y = 2.dp),
+                color = Color(0xFFE4572E), shape = RoundedCornerShape(10.dp)) {
+                Text(if (count > 99) "99+" else count.toString(), Modifier.padding(horizontal = 4.dp),
+                    color = Color.White, style = MaterialTheme.typography.labelSmall)
             }
         }
     }
@@ -392,23 +409,24 @@ private fun WorkbenchMetrics(
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             WorkbenchMetric("待接单", waitAccept, "单", Modifier.weight(1f), onWaitAccept)
-            VerticalDivider(Modifier.height(46.dp))
+            VerticalDivider(Modifier.height(66.dp))
             WorkbenchMetric("待检验", waitInspect, "单", Modifier.weight(1f), onWaitInspect)
             if (pendingTodos != null) {
-                VerticalDivider(Modifier.height(46.dp))
+                VerticalDivider(Modifier.height(66.dp))
                 WorkbenchMetric("待办", pendingTodos, "项", Modifier.weight(1f), onTodos)
             }
         }
     }
 }
 
+/** 将数字和单位单独排版，工作台与首页共用；空值表示指标尚未返回。 */
 @Composable
-private fun WorkbenchMetric(label: String, value: Long?, unit: String, modifier: Modifier, onClick: () -> Unit) {
+internal fun WorkbenchMetric(label: String, value: Long?, unit: String, modifier: Modifier, onClick: () -> Unit) {
     Surface(onClick = onClick, modifier = modifier, color = MaterialTheme.colorScheme.surface) {
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-            Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 11.dp)) {
+            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(verticalAlignment = Alignment.Bottom) {
-                Text(value?.toString() ?: "—", style = MaterialTheme.typography.titleLarge)
+                Text(value?.toString() ?: "—", fontSize = 23.sp, lineHeight = 29.sp, fontWeight = FontWeight.Bold)
                 if (value != null) {
                     Text(unit, modifier = Modifier.padding(start = 3.dp, bottom = 2.dp), style = MaterialTheme.typography.labelSmall)
                 }
@@ -422,7 +440,7 @@ private fun WorkbenchTypeSelector(selected: WorkbenchOrderType, onSelect: (Workb
     Surface(
         shape = RoundedCornerShape(10.dp),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        color = MaterialTheme.colorScheme.surfaceVariant
+        color = Color(0xFFF1F5FA)
     ) {
         Row(Modifier.fillMaxWidth().selectableGroup().padding(3.dp)) {
             WorkbenchOrderType.entries.forEach { type ->
@@ -435,11 +453,11 @@ private fun WorkbenchTypeSelector(selected: WorkbenchOrderType, onSelect: (Workb
                     contentColor = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
                 ) {
                     Row(
-                        modifier = Modifier.heightIn(min = 42.dp),
+                        modifier = Modifier.heightIn(min = 36.dp),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(type.label, style = MaterialTheme.typography.labelLarge)
+                        Text(type.label, fontSize = 12.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold)
                     }
                 }
             }
@@ -449,7 +467,7 @@ private fun WorkbenchTypeSelector(selected: WorkbenchOrderType, onSelect: (Workb
 
 @Composable
 private fun WorkbenchDateHeader(group: WorkbenchDateGroupDto, expanded: Boolean, today: Boolean, onClick: () -> Unit) {
-    val weekday = LocalDate.parse(group.date).format(Weekday)
+    val weekday = TimeUtil.parse(group.date)?.format(Weekday).orEmpty()
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(10.dp),
@@ -462,7 +480,13 @@ private fun WorkbenchDateHeader(group: WorkbenchDateGroupDto, expanded: Boolean,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(group.date, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
-            Text(if (today) "今天" else weekday, style = MaterialTheme.typography.labelSmall)
+            Text(weekday, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (today) {
+                Surface(shape = RoundedCornerShape(4.dp), color = Color(0xFFE9F1FC), border = BorderStroke(1.dp, Color(0xFFC6DBF8))) {
+                    Text("今天", Modifier.padding(horizontal = 5.dp), fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                        color = Color(0xFF12508F))
+                }
+            }
             Text(
                 "${group.count} 单",
                 modifier = Modifier.weight(1f),
@@ -470,97 +494,47 @@ private fun WorkbenchDateHeader(group: WorkbenchDateGroupDto, expanded: Boolean,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.labelSmall
             )
-            Icon(
-                if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                contentDescription = if (expanded) "收起" else "展开"
-            )
+            Text(if (expanded) "收起" else "展开", style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null)
         }
     }
 }
 
+/** 主任列表与准备待办共用摘要。标题取调试产品或报修机台，摘要缺值时保留设备名称。 */
 @Composable
-private fun WorkbenchOrderCard(order: WorkbenchOrderDto, onOpen: () -> Unit) {
+internal fun WorkbenchOrderCard(order: WorkbenchOrderDto, workshop: String?, onOpen: () -> Unit) {
     val debug = order.type == "DEBUG"
-    val title = if (debug) {
-        listOfNotNull(order.machineCode, order.machineName).joinToString(" ").ifBlank { "调试单" }
-    } else {
-        order.objectName ?: order.machineName ?: "维修单"
-    }
+    val machine = order.machineCode ?: order.machineName
+    val title = if (debug) order.productModel ?: "调试单" else machine ?: order.objectName ?: "维修单"
     val description = if (debug) {
-        listOfNotNull(order.productModel, order.processName).joinToString(" · ")
+        listOfNotNull(order.processName, machine?.let { "机台 $it" }, order.machineName?.takeIf { it != machine })
     } else {
-        order.faultDescription.orEmpty()
+        listOfNotNull(order.objectName, order.machineName?.takeIf { it != machine }, order.faultDescription)
     }
     val dateLabel = when (order.groupDateSource) {
-        "FIRST_DISPATCH" -> "首次派单"
+        "FIRST_DISPATCH" -> "派单"
         "REPORTED" -> "报修"
         else -> "创建"
     }
-
-    Surface(
-        onClick = onOpen,
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        color = MaterialTheme.colorScheme.surface
-    ) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                StatusChip(
-                    text = if (debug) Labels.debugStatus(order.status) else Labels.repairStatus(order.status),
-                    tone = StatusTone.of(order.status)
-                )
-            }
-            if (description.isNotBlank()) {
-                Text(description, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            }
-            Text(
-                "${if (debug) "调试单" else "维修单"} · ${order.orderNo}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Text(
-                listOfNotNull(
-                    order.assigneeSnapshot.snapshotDisplayName(),
-                    "$dateLabel ${TimeUtil.displayShort(order.groupedAt)}"
-                ).joinToString(" · "),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
+    val assignee = order.assigneeSnapshot.snapshotDisplayName()
+    val hint = when (order.status) {
+        "PENDING_PREP" -> "待准备 · 确认准备或处理反馈"
+        "WAIT_ACCEPT" -> "等待 ${assignee ?: if (debug) "调试员" else "维修员"} 接单"
+        "WAIT_INSPECT" -> "等待检验判定"
+        "PURCHASING" -> "采购中 · 跟进物料进度"
+        "WAIT_CONFIRM" -> "待到场确认或退回返工"
+        "VOIDED" -> "已作废 · 保留原始记录"
+        "QUALIFIED", "SUCCESS" -> "已完成 · 查看记录"
+        else -> Labels.stateLabel(order.status)
     }
-}
-
-@Composable
-fun WorkbenchBottomNavigation(
-    user: UserVo,
-    selected: String,
-    onNavigate: (String) -> Unit,
-    pendingTodos: Long = 0,
-    activeOrders: Long = 0,
-    unreadMessages: Long = 0
-) {
-    val tabs = buildList {
-        add(Triple(Routes.HOME, "工单", activeOrders))
-        add(Triple(Routes.DIRECTOR_TODOS, "待办", pendingTodos))
-        add(Triple(Routes.DIRECTOR_STATISTICS, "统计", 0L))
-        if (user.hasPermission(Perm.MESSAGE_QUERY)) add(Triple(Routes.MESSAGES, "消息", unreadMessages))
-    }
-
-    HorizontalDivider()
-    NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-        tabs.forEach { (route, label, count) ->
-            NavigationBarItem(
-                selected = route == selected,
-                onClick = { if (route != selected) onNavigate(route) },
-                icon = {
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(label, style = MaterialTheme.typography.labelLarge)
-                        if (count > 0) StatusChip(count.toString(), Tone.INFO)
-                    }
-                }
-            )
-        }
-    }
+    OrderSummary(
+        title = title, subtitle = description.distinct().joinToString(" · "),
+        status = if (debug) Labels.debugStatus(order.status) else Labels.repairStatus(order.status),
+        tone = StatusTone.of(order.status),
+        facts = listOf("车间" to workshop, "机台" to machine, (if (debug) "调试员" else "维修员") to assignee),
+        footer = "${if (debug) "调试单" else "维修单"} · ${order.orderNo} · $dateLabel ${TimeUtil.displayShort(order.groupedAt)}",
+        hint = hint, action = if (order.status == "PENDING_PREP") "处理准备" else "查看",
+        onOpen = onOpen
+    )
 }

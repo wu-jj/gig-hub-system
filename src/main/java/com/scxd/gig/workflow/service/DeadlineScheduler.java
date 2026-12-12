@@ -28,7 +28,7 @@ public class DeadlineScheduler {
     public void scan() {
         for (DeadlineRepository.Due item : tasks.due(TimeUtil.now(), PageRequest.of(0, 100))) {
             try {
-                executor.execute(item.getId(), item.getBizNo(), TimeUtil.now());
+                executor.execute(item.getId(), item.getBizNo(), TimeUtil::now);
             } catch (RuntimeException ex) {
                 log.error("维修流程时限办理失败，任务编号={}，单号={}", item.getId(), item.getBizNo(), ex);
                 executor.failed(item.getId());

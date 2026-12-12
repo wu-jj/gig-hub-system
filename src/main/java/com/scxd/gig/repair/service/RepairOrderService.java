@@ -74,13 +74,11 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
-import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -579,10 +577,12 @@ public class RepairOrderService {
                 && rounds.stream().anyMatch(round -> Objects.equals(order.getCurrentRoundNo(), round.getRoundNo())
                 && round.isArrived() && round.isFinished() && !round.isConfirmRequested());
         RepairWorkflowQueryService.WorkflowView view = workflowQuery.detailView(order, operator, ready);
+        LocalDateTime estimateAt = order.getStatus().isTerminal() ? null : now;
         return new RepairOrderDetailDTO(
                 RepairOrderDTO.of(order),
-                rounds.stream().map(round -> RepairRoundDTO.of(round, now)).toList(),
-                waitRecords.stream().map(record -> RepairWaitRecordDTO.of(record, now)).toList(),
+                rounds.stream().map(round -> RepairRoundDTO.of(round,
+                        Objects.equals(round.getRoundNo(), order.getCurrentRoundNo()) ? estimateAt : null)).toList(),
+                waitRecords.stream().map(record -> RepairWaitRecordDTO.of(record, estimateAt)).toList(),
                 attachmentRepository.findByBizTypeAndBizNoOrderByUploadedAtAscIdAsc(AttachmentBizType.REPAIR,
                                 order.getRepairNo())
                         .stream().map(AttachmentDTO::of).toList(),
@@ -643,88 +643,24 @@ public class RepairOrderService {
                 .toList();
     }
 
+    /** 详情与统计复用同一时点、同一套区间判定。异常的未关闭记录仍需提示，不能用暂估值判定是否关闭。 */
     private RepairTimingDTO timing(RepairOrder order,
                                    List<RepairRound> rounds,
                                    List<RepairWaitRecord> waitRecords,
                                    LocalDateTime now) {
-        Long responseMinutes = null;
-        Long repairMinutes = null;
-        Long currentRoundElapsedMinutes = null;
-        long finishedMinutes = 0L;
-        boolean hasFinished = false;
-        for (RepairRound round : rounds) {
-            if (null == round.getStartedAt()) {
-                continue;
-            }
-            if (null != round.getFinishedAt()) {
-                finishedMinutes += Duration.between(round.getStartedAt(), round.getFinishedAt()).toMinutes();
-                hasFinished = true;
-            } else {
-                currentRoundElapsedMinutes = Duration.between(round.getStartedAt(), now).toMinutes();
-            }
-            if (null == responseMinutes && null != order.getAcceptedAt() && 1 == round.getRoundNo()) {
-                responseMinutes = Duration.between(order.getAcceptedAt(), round.getStartedAt()).toMinutes();
-            }
-        }
-        if (hasFinished) {
-            repairMinutes = finishedMinutes;
-        }
-
-        List<Interval> closedWaits = new ArrayList<>();
-        List<Interval> openWaits = new ArrayList<>();
-        waitRecords.forEach(record -> {
-            if (null == record.getEndedAt()) {
-                openWaits.add(new Interval(record.getStartedAt(), now));
-            } else {
-                closedWaits.add(new Interval(record.getStartedAt(), record.getEndedAt()));
-            }
-        });
-
-        Long cycleMinutes = null;
-        if (RepairOrderStatus.SUCCESS == order.getStatus() && null != order.getDoneAt()) {
-            cycleMinutes = Duration.between(order.getDispatchedAt(), order.getDoneAt()).toMinutes();
-        }
-        Long downtimeMinutes = null;
-        if (null != order.getDowntimeStart() && null != order.getDowntimeEnd()) {
-            downtimeMinutes = Duration.between(order.getDowntimeStart(), order.getDowntimeEnd()).toMinutes();
-        }
-
+        RepairTimes times = RepairTimes.of(order, rounds, waitRecords, now);
         return new RepairTimingDTO(
-                responseMinutes,
-                repairMinutes,
-                currentRoundElapsedMinutes,
-                closedWaits.isEmpty() ? null : unionMinutes(closedWaits),
-                openWaits.isEmpty() ? null : unionMinutes(openWaits),
-                !openWaits.isEmpty(),
-                cycleMinutes,
-                downtimeMinutes
+                times.response(),
+                times.work(),
+                times.ongoing(),
+                times.waitMinutes(),
+                times.openWait(),
+                waitRecords.stream().anyMatch(RepairWaitRecord::isOpen),
+                times.cycle(),
+                times.downMinutes(),
+                !times.anomalies().isEmpty(),
+                times.anomalies()
         );
-    }
-
-    /**
-     * 多段区间取并集，重叠只算一次。
-     */
-    private long unionMinutes(List<Interval> intervals) {
-        List<Interval> sorted = intervals.stream()
-                .sorted(Comparator.comparing(Interval::start))
-                .toList();
-        long total = 0L;
-        LocalDateTime currentStart = sorted.get(0).start();
-        LocalDateTime currentEnd = sorted.get(0).end();
-        for (int index = 1; index < sorted.size(); index++) {
-            Interval interval = sorted.get(index);
-            if (!interval.start().isAfter(currentEnd)) {
-                if (interval.end().isAfter(currentEnd)) {
-                    currentEnd = interval.end();
-                }
-                continue;
-            }
-            total += Duration.between(currentStart, currentEnd).toMinutes();
-            currentStart = interval.start();
-            currentEnd = interval.end();
-        }
-        total += Duration.between(currentStart, currentEnd).toMinutes();
-        return total;
     }
 
     private void requireNoOpenWait(String repairNo) {
@@ -958,11 +894,5 @@ public class RepairOrderService {
      * 派工结果：分配方式、实际被派人以及本次使用的合法候选集依据。
      */
     private record Assignee(AssignType assignType, UserInfo user, String candidateSnapshot) {
-    }
-
-    /**
-     * 计时区间：多段区间取并集时使用。
-     */
-    private record Interval(LocalDateTime start, LocalDateTime end) {
     }
 }

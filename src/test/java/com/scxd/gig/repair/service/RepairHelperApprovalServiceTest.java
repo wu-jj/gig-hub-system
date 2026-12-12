@@ -155,7 +155,7 @@ class RepairHelperApprovalServiceTest {
         assertThat(followUp.getAssignmentId()).isEqualTo(helper.getId());
         assertThat(followUp.getHandlerId()).isEqualTo(handler);
         assertThat(followUp.isOpen()).isTrue();
-        verify(deadlines).escalation("WO-1", 30L, false, handler, followUp.getReportedAt());
+        verify(deadlines).escalation("WO-1", 30L, false, handler, order.getWorkshopId(), followUp.getReportedAt());
         verify(notifications).openTodo(new TodoCommand(handler, TodoType.REPAIR_COORDINATE,
                 AuditBusinessType.REPAIR, "WO-1"));
         ArgumentCaptor<NotifyCommand> notice = ArgumentCaptor.forClass(NotifyCommand.class);

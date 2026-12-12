@@ -2,7 +2,7 @@ package com.scxd.gig.security.config;
 
 
 import com.scxd.gig.security.authorization.ApiAuthorizationManager;
-import com.scxd.gig.security.authentication.user.infrastructure.UserRepository;
+import com.scxd.gig.security.authentication.user.service.LoginProfileService;
 import com.scxd.gig.security.handler.AuthenticationFailHandler;
 import com.scxd.gig.security.handler.AuthenticationSuccessHandler;
 import com.scxd.gig.security.service.WebUserDetailsService;
@@ -29,16 +29,16 @@ public class WebApplicationAuthenticationConfig {
 
     private final PasswordEncoder passwordEncoder;
 
-    private final UserRepository userRepository;
+    private final LoginProfileService loginProfileService;
 
     public WebApplicationAuthenticationConfig(@Qualifier("webUserDetailsService") WebUserDetailsService webUserDetailsService,
                                               HttpSessionSecurityContextRepository httpSessionSecurityContextRepository,
                                               PasswordEncoder passwordEncoder,
-                                              UserRepository userRepository) {
+                                              LoginProfileService loginProfileService) {
         this.webUserDetailsService = webUserDetailsService;
         this.httpSessionSecurityContextRepository = httpSessionSecurityContextRepository;
         this.passwordEncoder = passwordEncoder;
-        this.userRepository = userRepository;
+        this.loginProfileService = loginProfileService;
     }
 
 
@@ -57,7 +57,7 @@ public class WebApplicationAuthenticationConfig {
 
     @Bean
     public AuthenticationSuccessHandler authenticationSuccessHandler() {
-        return new AuthenticationSuccessHandler(userRepository);
+        return new AuthenticationSuccessHandler(loginProfileService);
     }
 
     @Bean

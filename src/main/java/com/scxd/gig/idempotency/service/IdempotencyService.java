@@ -10,13 +10,11 @@ import com.scxd.gig.util.JsonUtil;
 import com.scxd.gig.util.TimeUtil;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.util.Objects;
-import java.util.Optional;
 import java.util.function.Supplier;
 
 /**
@@ -53,22 +51,8 @@ public class IdempotencyService {
         if (!StringUtils.hasText(action)) {
             throw new ServiceException("动作标识不能为空");
         }
-        String normalizedRequestId = requestId.trim();
-        Optional<BizRequest> existing = bizRequestRepository.findByRequestIdAndAction(normalizedRequestId, action);
-        if (existing.isPresent()) {
-            return readResult(existing.get(), resultType);
-        }
-        T result = supplier.get();
-        BizRequest record = BizRequest.of(normalizedRequestId, action, currentOperatorService.current().userId(), result);
-        try {
-            bizRequestRepository.saveAndFlush(record);
-        } catch (DataIntegrityViolationException e) {
-            log.warn("并发重复提交，requestId={}, action={}", normalizedRequestId, action);
-            return bizRequestRepository.findByRequestIdAndAction(normalizedRequestId, action)
-                    .map(recordInDb -> readResult(recordInDb, resultType))
-                    .orElse(result);
-        }
-        return result;
+        // 沿用原请求键，兼容历史快照。先锁定登记并核对操作人，避免并发请求先后执行业务再争抢唯一键。
+        return executeReserved(requestId.trim(), action, currentOperatorService.current(), resultType, supplier);
     }
 
     /**

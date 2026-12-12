@@ -69,7 +69,7 @@ public class RepairLifecycleService {
         finishParticipation(order, employeeId, "REQUEST_CONFIRM", "已提交本轮验收", now);
         Long handler = roster.confirmationLeader(employeeId, order.getWorkshopId(), now);
         order.transition(RepairOrderStatus.WAIT_CONFIRM, handler, now);
-        deadlines.escalation(order.getRepairNo(), order.getCurrentRoundNo().longValue(), true, handler, now);
+        deadlines.escalation(order.getRepairNo(), order.getCurrentRoundNo().longValue(), true, handler, order.getWorkshopId(), now);
         return handler;
     }
 

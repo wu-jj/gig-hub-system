@@ -6,7 +6,10 @@ import com.scxd.gig.app.server.statistics.dto.StatisticsPersonnel;
 import com.scxd.gig.app.server.statistics.dto.StatisticsQuery;
 import com.scxd.gig.app.server.statistics.dto.StatisticsSummary;
 import com.scxd.gig.app.server.statistics.dto.StatisticsTotals;
+import com.scxd.gig.app.server.statistics.dto.StatisticsTiming;
+import com.scxd.gig.app.server.statistics.enums.StatisticsMetric;
 import com.scxd.gig.app.server.workbench.repository.WorkbenchTimestamp;
+import com.scxd.gig.util.TimeUtil;
 import jakarta.persistence.EntityManager;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
@@ -14,8 +17,11 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Repository;
 import org.springframework.util.StringUtils;
 
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Locale;
 
 /** 基于现有工单、派次和轮次的只读日月统计。 */
 @Repository
@@ -30,7 +36,9 @@ public class StatisticsRepository {
     public StatisticsSummary query(boolean debug, StatisticsQuery query, StatisticsScope scope,
                                    LocalDate start, LocalDate before, int page) {
         var timestamp = WorkbenchTimestamp.from(entityManager);
+        var queriedAt = TimeUtil.now();
         var params = new MapSqlParameterSource("workshop", scope.workshopId())
+                .addValue("queriedAt", timestamp.parameter(queriedAt))
                 .addValue("start", timestamp.parameter(start.atStartOfDay()))
                 .addValue("before", timestamp.parameter(before.atStartOfDay()))
                 .addValue("limit", PAGE_SIZE + 1)
@@ -52,7 +60,14 @@ public class StatisticsRepository {
             params.addValue("machine", query.machine().trim());
             base += " AND (o.machine_code = :machine OR o.machine_name = :machine)";
         }
+        if (StringUtils.hasText(query.status())) {
+            base += dimension(params, "status", "o.status", query.status().toUpperCase(Locale.ROOT));
+        }
         if (debug) {
+            if (query.lineId() != null) {
+                params.addValue("line", query.lineId());
+                base += " AND o.line_id = :line";
+            }
             base += dimension(params, "product", "o.product_model", query.product());
             base += dimension(params, "process", "o.process_name", query.process());
         } else {
@@ -75,34 +90,65 @@ public class StatisticsRepository {
                        AVG(IF(valid AND finished,repair_minutes,NULL)) AS repair_avg,
                        COUNT(IF(valid AND finished,repair_minutes,NULL)) AS repair_samples,
                        AVG(IF(valid AND finished,cycle_minutes,NULL)) AS cycle_avg,
-                       COUNT(IF(valid AND finished,cycle_minutes,NULL)) AS cycle_samples
-                """ + rows, params, (row, index) -> new StatisticsTotals(
+                       COUNT(IF(valid AND finished,cycle_minutes,NULL)) AS cycle_samples,
+                       COUNT(IF(%s,1,NULL)) AS abnormal_orders,
+                       COUNT(IF(valid AND finished,missing,NULL)) AS missing_orders,
+                       COUNT(IF(valid AND finished AND cycle_minutes IS NOT NULL,on_time,NULL)) AS on_time_base,
+                       COUNT(IF(%s,1,NULL)) AS on_time_orders,
+                       COUNT(IF(valid AND finished AND first_fix,1,NULL)) AS first_fix_orders,
+                       AVG(IF(valid,wait_minutes,NULL)) AS wait_avg,
+                       COUNT(IF(valid,wait_minutes,NULL)) AS wait_samples
+                """.formatted(StatisticsMetric.ABNORMAL.condition(), StatisticsMetric.ON_TIME.condition())
+                + rows, params, (row, index) -> new StatisticsTotals(
                         row.getLong("total"), row.getLong("completed"), row.getLong("active"),
                         row.getLong("rework_orders"), row.getLong("rework_count"),
                         row.getLong("feedback_orders"), row.getLong("feedback_count"),
                         row.getLong("pre_dispatch_voided"), row.getLong("preparing"), row.getLong("voided"),
                         row.getBigDecimal("response_avg"), row.getLong("response_samples"),
                         row.getBigDecimal("repair_avg"), row.getLong("repair_samples"),
-                        row.getBigDecimal("cycle_avg"), row.getLong("cycle_samples")));
+                        row.getBigDecimal("cycle_avg"), row.getLong("cycle_samples"),
+                        row.getLong("abnormal_orders"), row.getLong("missing_orders"),
+                        row.getLong("on_time_base"), row.getLong("on_time_orders"), row.getLong("first_fix_orders"),
+                        row.getBigDecimal("wait_avg"), row.getLong("wait_samples")));
         var metric = query.metric();
         List<StatisticsOrder> orders = metric == null ? List.of() : jdbc.query(
-                "SELECT order_no, status, machine_name, attribution" + rows + " WHERE " + metric.condition()
+                "SELECT *" + rows + " WHERE " + metric.condition()
                         + " ORDER BY attribution DESC, id DESC LIMIT :limit OFFSET :offset", params,
                 (row, index) -> new StatisticsOrder(row.getString("order_no"), row.getString("status"),
-                        row.getString("machine_name"), timestamp.read(row, "attribution")));
-        // 下钻和个人视角无需重复返回人员列表；主任摘要可点首次归属人员继续筛选。
-        List<StatisticsPersonnel> personnel = debug && scope.assigneeId() == null && metric == null
+                        row.getString("machine_name"), timestamp.read(row, "attribution"),
+                        row.getString("assignee_snapshot"), row.getLong("reworks"), row.getLong("feedbacks"),
+                        debug ? null : timing(row), row.getString("machine_code"), row.getString("title"),
+                        row.getString("subtitle"), row.getBoolean("dispatched"), row.getBoolean("urgent"),
+                        row.getBoolean("preparation_incomplete")));
+        // 调试人员按首次派发归属，维修按主单主修归属；个人查询不额外返回同车间人员。
+        List<StatisticsPersonnel> personnel = scope.assigneeId() == null
                 ? jdbc.query("""
-                        SELECT first_assignee_id, MAX(first_assignee_snapshot) AS assignee_snapshot,
-                               COUNT(*) AS total, SUM(finished) AS completed, SUM(NOT finished) AS active
+                        SELECT assignee_id, MAX(assignee_snapshot) AS assignee_snapshot,
+                               SUM(valid) AS total, SUM(valid AND finished) AS completed, SUM(valid AND NOT finished) AS active,
+                               SUM(valid AND reworks > 0) AS rework_orders, SUM(preparing) AS preparing
                         """ + rows + """
-                        WHERE valid AND first_assignee_id IS NOT NULL
-                        GROUP BY first_assignee_id ORDER BY total DESC, first_assignee_id
-                        """, params, (row, index) -> new StatisticsPersonnel(row.getLong("first_assignee_id"),
+                        WHERE (valid OR preparing) AND assignee_id IS NOT NULL
+                        GROUP BY assignee_id ORDER BY total DESC, assignee_id
+                        """, params, (row, index) -> new StatisticsPersonnel(row.getLong("assignee_id"),
                         row.getString("assignee_snapshot"), row.getLong("total"), row.getLong("completed"),
-                        row.getLong("active"))) : List.of();
+                        row.getLong("active"), row.getLong("rework_orders"), row.getLong("preparing"))) : List.of();
+        // 空周期也展示授权车间名称，个人摘要使用本人姓名。
+        String workshopName = scope.assigneeId() == null
+                ? jdbc.queryForObject("SELECT MAX(name) FROM workshop WHERE id = :workshop", params, String.class) : null;
         return new StatisticsSummary(scope.assigneeId() == null ? "WORKSHOP" : "SELF", start, before, totals,
-                orders.stream().limit(PAGE_SIZE).toList(), orders.size() > PAGE_SIZE, personnel);
+                orders.stream().limit(PAGE_SIZE).toList(), orders.size() > PAGE_SIZE, personnel, queriedAt, workshopName);
+    }
+
+    private static StatisticsTiming timing(ResultSet row) throws SQLException {
+        return new StatisticsTiming(minutes(row, "response_minutes"), minutes(row, "repair_minutes"),
+                minutes(row, "cycle_minutes"), minutes(row, "downtime_minutes"),
+                row.getString("anomaly"), row.getString("missing"), row.getString("observations"), minutes(row, "wait_minutes"));
+    }
+
+    /** TIMESTAMPDIFF 与 SUM 的 JDBC 数值类型不同，保留 SQL NULL，避免原始类型默认零值。 */
+    private static Long minutes(ResultSet row, String column) throws SQLException {
+        var value = row.getBigDecimal(column);
+        return value == null ? null : value.longValueExact();
     }
 
     private static String dimension(MapSqlParameterSource params, String key, String column, String value) {
@@ -116,38 +162,113 @@ public class StatisticsRepository {
     /** 已派单固定取首次派发；派前准备和作废按创建日单列。 */
     private static String debugRows() {
         return """
-                SELECT o.id, o.order_no, o.status, o.machine_name,
-                       first_dispatch.assignee_id AS first_assignee_id,
-                       first_dispatch.assignee_snapshot AS first_assignee_snapshot,
+                SELECT o.id, o.order_no, o.status, COALESCE(o.machine_name,o.machine_code) AS machine_name,
+                       o.machine_code, o.product_model AS title, o.process_name AS subtitle,
+                       0 AS urgent, o.preparation_status = 'UNFINISHED' AS preparation_incomplete,
+                       first_dispatch.assignee_id, first_dispatch.assignee_snapshot,
                        COALESCE(o.first_dispatched_at, o.created_time) AS attribution,
                        o.first_dispatched_at IS NOT NULL AND o.status <> 'VOIDED' AS valid,
                        o.first_dispatched_at IS NOT NULL AS dispatched, o.status = 'QUALIFIED' AS finished, o.status = 'VOIDED' AS voided,
                        o.first_dispatched_at IS NULL AND o.status = 'PENDING_PREP' AS preparing,
                        COALESCE(o.rework_count,0) AS reworks,
                        (SELECT COUNT(*) FROM debug_feedback f WHERE f.order_no = o.order_no) AS feedbacks,
-                       NULL AS response_minutes, NULL AS repair_minutes, NULL AS cycle_minutes
+                       NULL AS response_minutes, NULL AS repair_minutes, NULL AS cycle_minutes,
+                       NULL AS anomaly, NULL AS missing, NULL AS observations,
+                       NULL AS on_time, NULL AS first_fix, NULL AS wait_minutes
                 FROM debug_order o
                 LEFT JOIN debug_dispatch first_dispatch
                     ON first_dispatch.order_no = o.order_no AND first_dispatch.dispatch_no = 1
                 """;
     }
 
-    /** 首轮时间成对才计响应，维修工时汇总具备起止时间的历轮，成功单才进入周期样本。 */
+    /**
+     * 到岗和完工只读轮次上固化的首张有效照片时间，补拍不增加轮数。
+     * 每个指标独立判断，响应不要求成功。工时只计成功且从首轮到当前轮全部齐全的工单，
+     * 对各轮分别取整分钟后求和，不扣减待料。倒置和缺失分别列出，不能把部分轮次当作全单工时。
+     */
     private static String repairRows() {
         return """
-                SELECT o.id, o.repair_no AS order_no, o.status, o.machine_name, o.dispatched_at AS attribution,
+                SELECT o.id, o.repair_no AS order_no, o.status,
+                       COALESCE(o.machine_code,o.station,o.object_code) AS machine_code,
+                       COALESCE(o.machine_code,o.object_name) AS title,
+                       CONCAT_WS(' · ',o.fault_type,IF(o.object_type='FIXTURE','检具','设备'),
+                                 LEFT(o.fault_description,14)) AS subtitle,
+                       o.urgency = 'URGENT' AS urgent, 0 AS preparation_incomplete,
+                       COALESCE(o.machine_name,o.object_name,o.machine_code) AS machine_name,
+                       o.dispatched_at AS attribution, o.assignee_id, o.assignee_snapshot,
                        o.status <> 'VOIDED' AS valid, 1 AS dispatched, o.status = 'SUCCESS' AS finished,
                        o.status = 'VOIDED' AS voided, 0 AS preparing,
                        COALESCE(o.rework_count,0) AS reworks, 0 AS feedbacks,
+                       o.done_at <= o.expected_at AS on_time,
+                       o.current_round_no = 1 AND o.rework_count = 0 AND o.correction_count = 0 AS first_fix,
+                       %s AS wait_minutes,
                        CASE WHEN o.accepted_at <= first_round.started_at
                             THEN TIMESTAMPDIFF(MINUTE,o.accepted_at,first_round.started_at) END AS response_minutes,
-                       (SELECT SUM(TIMESTAMPDIFF(MINUTE,r.started_at,r.finished_at))
-                        FROM repair_round r WHERE r.repair_no = o.repair_no AND r.started_at <= r.finished_at)
-                           AS repair_minutes,
-                       CASE WHEN o.dispatched_at <= o.done_at
-                            THEN TIMESTAMPDIFF(MINUTE,o.dispatched_at,o.done_at) END AS cycle_minutes
+                       CASE WHEN o.status = 'SUCCESS' THEN
+                           (SELECT CASE WHEN COUNT(*) = o.current_round_no
+                                         AND COUNT(IF(r.started_at <= r.finished_at
+                                             AND r.round_no BETWEEN 1 AND o.current_round_no,1,NULL)) = COUNT(*)
+                                        THEN SUM(TIMESTAMPDIFF(MINUTE,r.started_at,r.finished_at)) END
+                            FROM repair_round r WHERE r.repair_no = o.repair_no)
+                           END AS repair_minutes,
+                       CASE WHEN o.status = 'SUCCESS' AND o.dispatched_at <= o.done_at
+                            THEN TIMESTAMPDIFF(MINUTE,o.dispatched_at,o.done_at) END AS cycle_minutes,
+                       CASE WHEN o.downtime_start <= o.downtime_end
+                            THEN TIMESTAMPDIFF(MINUTE,o.downtime_start,o.downtime_end) END AS downtime_minutes,
+                       NULLIF(CONCAT_WS('、',
+                           IF(o.dispatched_at > o.accepted_at,'报修与接单',NULL),
+                           IF(o.accepted_at > first_round.started_at,'响应',NULL),
+                           IF(EXISTS (SELECT 1 FROM repair_round r WHERE r.repair_no = o.repair_no
+                               AND r.started_at > r.finished_at),'维修工时',NULL),
+                           IF(EXISTS (SELECT 1 FROM repair_round r WHERE r.repair_no = o.repair_no
+                               AND (r.finished_at > r.confirm_requested_at OR r.confirm_requested_at > r.confirm_at
+                                   OR r.finished_at > r.confirm_at)),'完工与验收',NULL),
+                           IF(EXISTS (SELECT 1 FROM repair_wait_record w WHERE w.repair_no = o.repair_no
+                               AND w.started_at > w.ended_at),'待料',NULL),
+                           IF(o.downtime_start > o.downtime_end,'停机',NULL),
+                           IF(o.status = 'SUCCESS' AND o.dispatched_at > o.done_at,'修复周期',NULL)), '') AS anomaly,
+                       CASE WHEN o.status = 'SUCCESS' THEN NULLIF(CONCAT_WS('、',
+                           IF(o.accepted_at IS NULL OR first_round.started_at IS NULL,'响应',NULL),
+                           IF((SELECT COUNT(*) FROM repair_round r WHERE r.repair_no = o.repair_no
+                               AND r.round_no BETWEEN 1 AND o.current_round_no
+                               AND r.started_at IS NOT NULL AND r.finished_at IS NOT NULL) <> o.current_round_no,
+                               '维修工时',NULL),
+                           IF(o.done_at IS NULL,'修复周期',NULL)), '') END AS missing,
+                       NULLIF(CONCAT_WS('、',
+                           IF((o.downtime_start IS NULL) <> (o.downtime_end IS NULL),'停机起止不完整',NULL),
+                           IF(EXISTS (SELECT 1 FROM repair_round r WHERE r.repair_no = o.repair_no
+                               AND r.round_no NOT BETWEEN 1 AND o.current_round_no),'维修轮次超出范围',NULL),
+                           IF(o.status NOT IN ('SUCCESS','VOIDED') AND EXISTS (
+                               SELECT 1 FROM repair_round r WHERE r.repair_no = o.repair_no
+                                 AND r.round_no = o.current_round_no AND r.finished_at IS NULL
+                                 AND r.started_at > :queriedAt),'到岗晚于查询时间',NULL),
+                           IF(o.status <> 'SUCCESS' AND EXISTS (
+                               SELECT 1 FROM repair_round r WHERE r.repair_no = o.repair_no
+                                 AND (r.started_at IS NULL OR r.finished_at IS NULL)
+                                 AND (r.finished_at IS NOT NULL OR r.confirm_at IS NOT NULL
+                                     OR r.round_no < o.current_round_no)),'已结轮次工时起止不完整',NULL),
+                           IF(EXISTS (SELECT 1 FROM repair_wait_record w WHERE w.repair_no = o.repair_no
+                               AND w.ended_at IS NULL AND (o.status IN ('SUCCESS','VOIDED')
+                                   OR w.started_at > :queriedAt)),'待料未关闭或开始晚于查询时间',NULL)), '') AS observations
                 FROM repair_order o
                 LEFT JOIN repair_round first_round ON first_round.repair_no = o.repair_no AND first_round.round_no = 1
+                """.formatted(waitMinutes());
+    }
+
+    /**
+     * 与 Web 相同，按单合并已结束的待料区间。按开始时间、主键依次取每段超出此前最晚终点的部分，
+     * 覆盖和嵌套段不重复计时。先累计秒数再取整分钟，无有效区间保留 NULL。
+     */
+    private static String waitMinutes() {
+        return """
+                (SELECT FLOOR(SUM(GREATEST(0,TIMESTAMPDIFF(SECOND,
+                         GREATEST(w.started_at,COALESCE((
+                             SELECT MAX(prev.ended_at) FROM repair_wait_record prev
+                             WHERE prev.repair_no = w.repair_no AND prev.ended_at >= prev.started_at
+                               AND (prev.started_at < w.started_at OR (prev.started_at = w.started_at AND prev.id < w.id))
+                         ),w.started_at)),w.ended_at))) / 60)
+                 FROM repair_wait_record w
+                 WHERE w.repair_no = o.repair_no AND w.ended_at >= w.started_at)
                 """;
     }
 

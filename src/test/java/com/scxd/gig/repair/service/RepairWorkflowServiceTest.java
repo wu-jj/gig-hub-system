@@ -4,6 +4,9 @@ import com.scxd.gig.audit.command.AuditCommand;
 import com.scxd.gig.audit.entity.BizEvent;
 import com.scxd.gig.audit.service.AuditService;
 import com.scxd.gig.exception.BusinessConflictException;
+import com.scxd.gig.exception.ServiceException;
+import com.scxd.gig.idempotency.entity.BizRequest;
+import com.scxd.gig.idempotency.repository.BizRequestRepository;
 import com.scxd.gig.idempotency.service.IdempotencyService;
 import com.scxd.gig.purchase.service.PurchaseReceiverService;
 import com.scxd.gig.repair.command.RepairWorkflowCommand;
@@ -26,6 +29,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -38,6 +42,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -140,6 +146,81 @@ class RepairWorkflowServiceTest {
         assertThatThrownBy(() -> workflow.action(proxyCommand(4))).isInstanceOf(BusinessConflictException.class);
         verifyNoInteractions(assignments, problems, receivers, audit);
         verify(orders, never()).saveAndFlush(any());
+    }
+
+    @Test
+    @DisplayName("代记先失败再成功，弱网重放只返回同一流水，另一主任不得读取原结果")
+    void proxyRetryUsesFirstSuccessfulSnapshot() {
+        // 用真实幂等登记和结果序列化串联动作。事务回滚与唯一键竞争需由数据库联合验收。
+        BizRequestRepository requests = mock(BizRequestRepository.class);
+        BizRequest record = BizRequest.of("request", "REPAIR_FLOW_PROXY_START", director.userId(), null);
+        when(requests.findReserved("request", "REPAIR_FLOW_PROXY_START")).thenReturn(Optional.of(record));
+        ReflectionTestUtils.setField(workflow, "idempotency", new IdempotencyService(requests, current));
+        when(current.current()).thenReturn(director);
+        when(orders.lockByRepairNo("WO-1")).thenReturn(Optional.of(order));
+        assertThatThrownBy(() -> workflow.action(proxyCommand(4))).isInstanceOf(BusinessConflictException.class);
+        assertThat(record.getResultJson()).isNull();
+        verifyNoInteractions(assignments, problems, receivers, audit);
+
+        when(query.view(order, director, false)).thenReturn(new RepairWorkflowQueryService.WorkflowView(
+                List.of(), List.of(), List.of("PROXY_START"), "主任"));
+        when(assignments.target(order, 3L, false)).thenReturn(worker);
+        when(assignments.main(order)).thenReturn(main);
+        when(audit.record(any())).thenReturn(event);
+        when(event.getOperationNo()).thenReturn("OP-1");
+        RepairActionResult first = workflow.action(proxyCommand(0));
+        assertThat(first.operationNo()).isEqualTo("OP-1");
+        assertThat(record.getBusinessNo()).isEqualTo("WO-1");
+        assertThat(workflow.action(proxyCommand(0))).isEqualTo(first).isNotSameAs(first);
+        assertThat(main.getRespondedAt()).isNull();
+        assertThat(main.getStartedAt()).isEqualTo(first.occurredAt());
+
+        OperatorContext other = new OperatorContext(7L, "other", null, "接班主任", 1L, 2L,
+                Set.of(BizRole.WORKSHOP_DIRECTOR), "APP", Set.of(100211L));
+        when(current.current()).thenReturn(other);
+        assertThatThrownBy(() -> workflow.action(proxyCommand(0))).isInstanceOf(ServiceException.class)
+                .hasMessageContaining("请求标识已被使用");
+        verify(requests, times(3)).reserve(eq("request"), eq("REPAIR_FLOW_PROXY_START"), eq(4L), any());
+        verify(requests).reserve(eq("request"), eq("REPAIR_FLOW_PROXY_START"), eq(7L), any());
+        verify(orders, times(2)).lockByRepairNo("WO-1");
+        verify(orders).saveAndFlush(order);
+        verify(assignments).responded(main);
+        verify(audit).record(any());
+    }
+
+    @Test
+    @DisplayName("夜班协作人次日下班只结束本人批次，重复扫描不影响继续在岗的主修")
+    void helperLeavesAfterMidnight() {
+        LocalDateTime end = NOW.plusHours(12);
+        main.accept(NOW);
+        main.start(NOW, false);
+        order.transition(RepairOrderStatus.REPAIRING, null, NOW);
+        RepairAssignment helper = RepairAssignment.dispatch(order, 2, 6L, true, 91L, 4L, NOW, false);
+        ReflectionTestUtils.setField(helper, "id", 9L);
+        helper.accept(NOW);
+        helper.start(NOW, false);
+        when(assignmentRepository.findById(9L)).thenReturn(Optional.of(helper));
+        when(orders.lockByRepairNo("WO-1")).thenReturn(Optional.of(order));
+        when(audit.recordSystem(any())).thenReturn(event);
+        var deadlines = mock(com.scxd.gig.workflow.service.DeadlineService.class);
+        var notifications = mock(com.scxd.gig.notification.service.NotificationService.class);
+        ReflectionTestUtils.setField(workflow, "assignments",
+                new RepairAssignmentService(assignmentRepository, null, null, deadlines, notifications));
+
+        workflow.timeout(9L, true, end);
+        workflow.timeout(9L, true, end.plusMinutes(1));
+
+        assertThat(helper.getEndedAt()).isEqualTo(end);
+        assertThat(helper.getEndReason()).isEqualTo("SHIFT_END");
+        assertThat(main.isEffective()).isTrue();
+        assertThat(order.getStatus()).isEqualTo(RepairOrderStatus.REPAIRING);
+        assertThat(order.getCurrentAssignmentId()).isEqualTo(8L);
+        assertThat(order.getAssigneeId()).isEqualTo(3L);
+        verify(deadlines).ended(9L);
+        verify(problems).resolveFor(eq(order), eq(9L), eq("SHIFT_END"), any(), eq(null), eq(end), eq(true));
+        verify(orders).saveAndFlush(order);
+        verify(audit).recordSystem(any());
+        verifyNoInteractions(receivers);
     }
 
     private void timerSetup() {

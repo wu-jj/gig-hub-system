@@ -84,8 +84,8 @@ public class HttpSecurityConfig {
                 .requestMatchers("/app", "/app/**").denyAll());
         // 调试主链沿用既有方法和 URI 权限，未认证请求由安全过滤器返回 401。
         http.authorizeHttpRequests(registry -> {
-            // 工作流与排班的授权必须先于历史通配规则执行，服务层再按实时岗位收敛数据范围。
-            var workflowRoutes = registry.requestMatchers("/workflow/**", "/repair/workflow/**", "/repair/order/**");
+            // 工作流、排班与报表的授权必须先于历史通配规则执行，服务层再按实时岗位收敛数据范围。
+            var workflowRoutes = registry.requestMatchers("/workflow/**", "/repair/workflow/**", "/repair/order/**", "/reports/**");
             if (authorizationManager == null) {
                 workflowRoutes.denyAll();
             } else {

@@ -66,6 +66,15 @@
             <el-tag v-if="timing?.hasOpenWait" type="warning" size="small">存在未结束的待料区间</el-tag>
           </div>
         </template>
+        <el-alert
+          v-if="timing?.abnormal"
+          title="计时异常，请核对原始记录"
+          :description="timing.anomalies?.join('；')"
+          type="warning"
+          show-icon
+          :closable="false"
+          style="margin-bottom: 12px"
+        />
         <el-descriptions :column="4" size="small" border>
           <el-descriptions-item label="响应时长">{{ formatMinutes(timing?.responseMinutes) }}</el-descriptions-item>
           <el-descriptions-item label="维修工时">{{ formatMinutes(timing?.repairMinutes) }}</el-descriptions-item>
@@ -75,11 +84,13 @@
           <el-descriptions-item label="修复周期">{{ formatMinutes(timing?.cycleMinutes) }}</el-descriptions-item>
           <el-descriptions-item label="已结束待料">{{ formatMinutes(timing?.waitMinutes) }}</el-descriptions-item>
           <el-descriptions-item label="未结束待料">{{ formatMinutes(timing?.openWaitMinutes) }}</el-descriptions-item>
-          <el-descriptions-item label="停机时长">{{ formatMinutes(timing?.downtimeMinutes) }}</el-descriptions-item>
+          <el-descriptions-item label="停机时长">
+            {{ formatMinutes(timing?.downtimeMinutes, order.downtimeStart && order.downtimeEnd ? '时间异常' : '未采集') }}
+          </el-descriptions-item>
           <el-descriptions-item label="口径">待料不扣减维修工时</el-descriptions-item>
         </el-descriptions>
         <div class="gig-readonly-tip" style="margin-top: 8px">
-          响应时长＝首轮到岗－首轮接单；维修工时＝已完工轮到岗至完工之和；待料时长按区间并集计算，重叠只算一次；停机时长只取独立停机字段，缺值表示未采集。
+          响应时长＝首轮到岗－首轮接单；维修工时＝已完工轮到岗至完工之和；待料区间重叠只算一次，未结束部分单列暂估；停机时长只取独立停机字段。时间倒置的区间不计入时长。
         </div>
       </el-card>
 
@@ -101,7 +112,10 @@
           </el-table-column>
           <el-table-column label="有效工时" width="120">
             <template #default="{ row }">
-              {{ row.inProgress ? `进行中 ${formatMinutes(row.elapsedMinutes)}` : formatMinutes(row.repairMinutes) }}
+              <el-text v-if="row.startedAt && row.finishedAt && row.repairMinutes == null" type="warning">时间异常</el-text>
+              <template v-else>
+                {{ row.inProgress ? `进行中 ${formatMinutes(row.elapsedMinutes)}` : formatMinutes(row.repairMinutes) }}
+              </template>
             </template>
           </el-table-column>
           <el-table-column label="验收结论" width="110">
@@ -155,7 +169,7 @@
           </el-table-column>
           <el-table-column label="时长" width="120">
             <template #default="{ row }">
-              {{ formatMinutes(row.minutes) }}{{ row.open ? '（暂估）' : '' }}
+              {{ formatMinutes(row.minutes, '时间异常') }}{{ row.open && row.minutes != null ? '（暂估）' : '' }}
             </template>
           </el-table-column>
           <el-table-column prop="resumeReason" label="恢复原因" min-width="180">

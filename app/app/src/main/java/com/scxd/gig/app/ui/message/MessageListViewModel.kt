@@ -39,7 +39,7 @@ class MessageListViewModel(
         val messageTone: Tone = Tone.INFO
     ) {
         val unreadOnPage: List<String>
-            get() = list.items.filter { it.unread }.mapNotNull { it.messageNo }
+            get() = list.items.filter { it.unread }.mapNotNull { it.messageNo }.distinct()
     }
 
     private val _state = MutableStateFlow(UiState())
@@ -116,6 +116,8 @@ class MessageListViewModel(
                 messageTone = Tone.SUCCESS
             )
         }
+        // 已读后未读列表的分页边界前移，重新读取已展开范围，避免整页消失或漏掉下一页。
+        if (_state.value.unreadOnly) refresh()
     }
 
     private fun load(page: Int, preservePages: Boolean = false) {

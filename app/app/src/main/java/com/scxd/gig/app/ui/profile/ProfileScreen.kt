@@ -29,6 +29,7 @@ import com.scxd.gig.app.ui.common.ConfirmDialog
 import com.scxd.gig.app.ui.common.GigTopBar
 import com.scxd.gig.app.ui.common.LabeledValue
 import com.scxd.gig.app.ui.common.NoticeBanner
+import com.scxd.gig.app.ui.common.LocalWorkshopHeader
 import com.scxd.gig.app.ui.common.SectionCard
 import com.scxd.gig.app.ui.common.StatusChip
 import com.scxd.gig.app.ui.common.Tone
@@ -55,13 +56,16 @@ fun ProfileScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             val user = state.user
+            LocalWorkshopHeader.current.openHome?.let { openHome ->
+                TextButton(onClick = openHome) { Text("返回工作台") }
+            }
             SectionCard(title = "账号") {
                 LabeledValue("姓名", user?.displayName)
                 LabeledValue("账号", user?.username)
                 LabeledValue("工号", user?.employeeNo)
                 LabeledValue("邮箱", user?.email)
-                LabeledValue("工厂", user?.factoryId?.toString())
-                LabeledValue("车间", user?.workshopId?.toString())
+                LabeledValue("工厂", LocalWorkshopHeader.current.factoryName)
+                LabeledValue("车间", LocalWorkshopHeader.current.workshopName)
                 LabeledValue("会话有效期", user?.sessionTimeoutSeconds?.let { "$it 秒" })
                 Spacer(Modifier.height(6.dp))
                 if (user == null || user.roles.isEmpty()) {

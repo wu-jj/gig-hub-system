@@ -59,7 +59,8 @@ class ListFiltersTest {
             submittedFrom = "2026-05-08", submittedTo = "2026-05-08"
         )
         val state = InspectionPoolViewModel.UiState(filters = filters)
-        assertEquals(filters.copy(claimState = "UNCLAIMED"), state.query())
+        assertEquals(filters.copy(claimState = "ALL"), state.query())
+        assertEquals(filters.copy(claimState = "UNCLAIMED"), state.copy(claimState = "UNCLAIMED").query())
         assertEquals(filters.copy(claimState = "MINE"), state.copy(claimState = "MINE").query())
     }
 

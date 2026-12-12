@@ -85,7 +85,7 @@ import retrofit2.http.Tag
  * 路径与后端控制器一一对应；写动作统一要求 requestId 幂等与 businessVersion 乐观锁。
  * 返回类型统一用 retrofit2.Response，便于按 HTTP 状态码区分 401/403/409。
  */
-interface ApiService : StatisticsApi {
+interface ApiService : StatisticsApi, WorkflowApi {
 
     // ------------------------------------------------------------------
     // 认证

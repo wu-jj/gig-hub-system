@@ -22,10 +22,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
-import com.scxd.gig.app.ui.navigation.Routes
 import com.scxd.gig.app.core.constant.Labels
 import com.scxd.gig.app.core.constant.Perm
 import com.scxd.gig.app.core.util.TimeUtil
@@ -45,7 +46,6 @@ import com.scxd.gig.app.ui.common.LabeledValue
 import com.scxd.gig.app.ui.common.LoadingBlock
 import com.scxd.gig.app.ui.common.NoticeBanner
 import com.scxd.gig.app.ui.common.PendingPhotoCard
-import com.scxd.gig.app.ui.common.rememberPhotoCaptureLauncher
 import com.scxd.gig.app.ui.common.ReasonDialog
 import com.scxd.gig.app.ui.common.SectionCard
 import com.scxd.gig.app.ui.common.SectionDivider
@@ -53,7 +53,11 @@ import com.scxd.gig.app.ui.common.StatusChip
 import com.scxd.gig.app.ui.common.SupplementDialog
 import com.scxd.gig.app.ui.common.Tone
 import com.scxd.gig.app.ui.common.groupAttachments
+import com.scxd.gig.app.ui.common.rememberPhotoCaptureLauncher
+import com.scxd.gig.app.ui.debug.OrderFacts
+import com.scxd.gig.app.ui.navigation.Routes
 
+/** 现场办理与拍照放在详情前部，后续展示计时、采购、历轮验收及异常记录。 */
 @Composable
 fun RepairDetailScreen(
     viewModel: RepairDetailViewModel,
@@ -66,6 +70,11 @@ fun RepairDetailScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val detail = state.detail
     val order = detail?.order
+
+    // 申请采购、领用或处理待料都会改变原单状态。返回时重新读取，首屏沿用初始化请求。
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        if (detail != null && !state.loading) viewModel.refresh()
+    }
 
     var permissionDenied by remember { mutableStateOf(false) }
 
@@ -98,9 +107,23 @@ fun RepairDetailScreen(
         )
     }
 
+    val actions = detail?.let { repairActions(it, state.user) } ?: RepairActions()
+    val enabled = !state.submitting && !state.uploading && !state.loading && state.error == null
     Scaffold(
         topBar = {
-            GigTopBar(title = "维修单详情", onBack = onBack, onRefresh = viewModel::refresh)
+            GigTopBar(title = "维修单详情", onBack = onBack, onRefresh = viewModel::refresh,
+                subtitle = order?.let { "${it.repairNo.orEmpty()} · ${Labels.repairStatus(it.status)}" })
+        },
+        bottomBar = {
+            if (detail != null && state.error == null) {
+                RepairActionDock(detail, actions, enabled, viewModel,
+                    onArrival = { startCapture(STAGE_ARRIVAL, "维修到岗照", true) },
+                    onCompletion = { startCapture(STAGE_COMPLETION, "维修完工照", false) },
+                    onResume = { showResume = true },
+                    onApplyPurchase = onApplyPurchase,
+                    onBack = onBack
+                )
+            }
         }
     ) { padding ->
         Column(
@@ -128,8 +151,6 @@ fun RepairDetailScreen(
 
                 detail == null || order == null -> ErrorBlock("单据不存在或已被删除")
                 else -> {
-                    val actions = repairActions(detail, state.user)
-                    val enabled = !state.submitting && !state.uploading && !state.loading
                     val roundNo = order.currentRoundNo
                     val repairNo = order.repairNo.orEmpty()
                     val openWait = detail.waitRecords.any { it.open }
@@ -139,9 +160,7 @@ fun RepairDetailScreen(
                         actions = actions,
                         user = state.user,
                         enabled = enabled,
-                        viewModel = viewModel,
-                        onArrival = { startCapture(STAGE_ARRIVAL, "维修到岗照", true) },
-                        onCompletion = { startCapture(STAGE_COMPLETION, "维修完工照", false) }
+                        viewModel = viewModel
                     )
 
                     if (openWait && order.status == "PURCHASING") {
@@ -150,7 +169,7 @@ fun RepairDetailScreen(
                             tone = Tone.WARNING
                         )
                     }
-                    if (actions.applyPurchase || actions.resumePurchase) {
+                    if ((actions.applyPurchase || actions.resumePurchase) && actions.primary != null) {
                         SectionCard(title = "物料处理") {
                             val buttons = buildList {
                                 if (actions.applyPurchase && roundNo != null) {
@@ -159,68 +178,6 @@ fun RepairDetailScreen(
                                 if (actions.resumePurchase) add("待料恢复维修" to { showResume = true })
                             }
                             ButtonGrid(buttons = buttons, enabled = enabled)
-                        }
-                    }
-                    RepairHistory(detail)
-
-                    SectionCard(title = "报修资料") {
-                        LabeledValue("报修对象", Labels.repairObjectType(order.objectType))
-                        LabeledValue("水印编号", order.machineCode)
-                        LabeledValue("机台名称", order.machineName)
-                        LabeledValue("对象编号", order.objectCode)
-                        LabeledValue("所在工位", order.station)
-                        LabeledValue("故障分类", order.faultType)
-                        LabeledValue("紧急程度", Labels.repairUrgency(order.urgency))
-                        if (!order.relatedRepairNo.isNullOrBlank()) {
-                            TextButton(onClick = { navController.navigate(Routes.repairDetail(order.relatedRepairNo)) }) {
-                                Text("关联维修单 · ${order.relatedRepairNo}")
-                            }
-                        }
-                        LabeledValue("派工方式", Labels.assignType(order.assignType))
-                        LabeledValue("报修派工", TimeUtil.display(order.dispatchedAt))
-                        LabeledValue("报修人", order.dispatchedSnapshot.snapshotDisplayName())
-                        LabeledValue("当前轮次", order.currentRoundNo?.toString())
-                        LabeledValue("返工次数", order.reworkCount?.toString())
-                        LabeledValue("纠错次数", order.correctionCount?.toString())
-                        LabeledValue("期望修复", TimeUtil.display(order.expectedAt))
-                        LabeledValue("首次接单", TimeUtil.display(order.acceptedAt))
-                        LabeledValue("验收通过", TimeUtil.display(order.doneAt))
-                        LabeledValue("停机开始", TimeUtil.display(order.downtimeStart))
-                        LabeledValue("停机结束", TimeUtil.display(order.downtimeEnd))
-                        LabeledValue("备注", order.remark)
-                        if (!order.voidReason.isNullOrBlank()) {
-                            LabeledValue("作废原因", order.voidReason)
-                            LabeledValue("作废时间", TimeUtil.display(order.voidAt))
-                        }
-                    }
-
-                    detail.timing?.let { timing ->
-                        SectionCard(title = "计时") {
-                            LabeledValue("响应时长", TimeUtil.minutesText(timing.responseMinutes))
-                            LabeledValue("维修工时", TimeUtil.minutesText(timing.repairMinutes))
-                            LabeledValue("本轮已历时", TimeUtil.minutesText(timing.currentRoundElapsedMinutes))
-                            LabeledValue("待料时长", TimeUtil.minutesText(timing.waitMinutes))
-                            LabeledValue("未结束待料", TimeUtil.minutesText(timing.openWaitMinutes))
-                            LabeledValue("修复周期", TimeUtil.minutesText(timing.cycleMinutes))
-                            LabeledValue("停机时长", timing.downtimeMinutes?.let { TimeUtil.minutesText(it) } ?: "未采集")
-                        }
-                    }
-
-                    if (detail.purchaseGroups.isNotEmpty()) {
-                        SectionCard(title = "采购状态") {
-                            detail.purchaseGroups.groupingBy { it.status }.eachCount().forEach { (status, count) ->
-                                LabeledValue(Labels.purchaseStatus(status), "$count 组")
-                            }
-                            detail.purchaseGroups.forEach { group ->
-                                val label = "${group.groupNo} · 第 ${group.version} 版 · ${Labels.purchaseStatus(group.status)}"
-                                if (state.user?.hasPermission(Perm.PURCHASE_DETAIL) == true) {
-                                    TextButton(onClick = { navController.navigate(Routes.purchaseDetail(group.purchaseNo)) }) {
-                                        Text(label)
-                                    }
-                                } else {
-                                    Text(label)
-                                }
-                            }
                         }
                     }
 
@@ -288,6 +245,7 @@ fun RepairDetailScreen(
                             state.pendingPhotos.forEach { record ->
                                 PendingPhotoCard(
                                     record = record,
+                                    enabled = !state.submitting && !state.loading && !state.uploading,
                                     repository = attachmentRepository,
                                     onRetry = { viewModel.retryPending(record) },
                                     onDiscard = { viewModel.discardPending(record) }
@@ -297,6 +255,58 @@ fun RepairDetailScreen(
                         }
                     }
 
+                    SectionCard(title = "报修资料") {
+                        OrderFacts(
+                            "水印编号" to order.machineCode, "机台名称" to order.machineName,
+                            "对象编号" to order.objectCode, "所在工位" to order.station,
+                            "紧急程度" to Labels.repairUrgency(order.urgency), "派工方式" to Labels.assignType(order.assignType),
+                            "首次接单" to TimeUtil.display(order.acceptedAt), "验收通过" to TimeUtil.display(order.doneAt),
+                            "停机开始" to TimeUtil.display(order.downtimeStart, "未采集"),
+                            "停机结束" to TimeUtil.display(order.downtimeEnd, "未采集"),
+                            "返工次数" to order.reworkCount?.toString(), "纠错次数" to order.correctionCount?.toString(),
+                            "当前轮次" to order.currentRoundNo?.toString()
+                        )
+                        if (!order.relatedRepairNo.isNullOrBlank()) {
+                            TextButton(onClick = { navController.navigate(Routes.repairDetail(order.relatedRepairNo)) }) {
+                                Text("关联维修单 · ${order.relatedRepairNo}")
+                            }
+                        }
+                        if (!order.remark.isNullOrBlank()) LabeledValue("备注", order.remark)
+                        if (!order.voidReason.isNullOrBlank()) {
+                            LabeledValue("作废原因", order.voidReason)
+                            LabeledValue("作废时间", TimeUtil.display(order.voidAt))
+                        }
+                    }
+
+                    SectionCard(title = "计时") {
+                        val timing = detail.timing
+                        if (timing != null && (timing.abnormal || timing.anomalies.isNotEmpty())) {
+                            NoticeBanner("数据异常 · " + timing.anomalies.joinToString("、").ifBlank { "请核对起止时间" }, Tone.DANGER)
+                        }
+                        OrderFacts(*detail.timingRows().toTypedArray())
+                        Text("已完轮工时包含待料。已结待料按区间合并，未结束段单独暂估。",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+
+                    if (detail.purchaseGroups.isNotEmpty()) {
+                        SectionCard(title = "采购状态") {
+                            detail.purchaseGroups.groupingBy { it.status }.eachCount().forEach { (status, count) ->
+                                LabeledValue(Labels.purchaseStatus(status), "$count 组")
+                            }
+                            detail.purchaseGroups.forEach { group ->
+                                val label = "${group.groupNo} · 第 ${group.version} 版 · ${Labels.purchaseStatus(group.status)}"
+                                if (state.user?.hasPermission(Perm.PURCHASE_DETAIL) == true) {
+                                    TextButton(onClick = { navController.navigate(Routes.purchaseDetail(group.purchaseNo)) }) {
+                                        Text(label)
+                                    }
+                                } else {
+                                    Text(label)
+                                }
+                            }
+                        }
+                    }
+
+                    RepairHistory(detail)
                     if (detail.rounds.isNotEmpty()) {
                         SectionCard(title = "轮次与验收结论") {
                             detail.rounds.forEachIndexed { index, round ->
@@ -398,13 +408,13 @@ private fun RoundBlock(round: RepairRoundDto) {
             }
         }
         Spacer(Modifier.height(4.dp))
-        LabeledValue("到岗", TimeUtil.display(round.startedAt))
-        LabeledValue("完工", TimeUtil.display(round.finishedAt))
+        LabeledValue("到岗", TimeUtil.display(round.startedAt, "未采集"))
+        LabeledValue("完工", TimeUtil.display(round.finishedAt, "未采集"))
         LabeledValue("提交验收", TimeUtil.display(round.confirmRequestedAt))
         LabeledValue("验收时间", TimeUtil.display(round.confirmAt))
         LabeledValue("返工说明", round.confirmReason)
-        LabeledValue("维修工时", TimeUtil.minutesText(round.repairMinutes))
-        LabeledValue("已历时", TimeUtil.minutesText(round.elapsedMinutes))
+        LabeledValue("维修工时", timingText(round.repairMinutes, reversed(round.startedAt, round.finishedAt)))
+        if (round.inProgress && round.startedAt != null) LabeledValue("已历时", timingText(round.elapsedMinutes))
         if (!round.correctionReason.isNullOrBlank()) {
             LabeledValue("纠错原因", round.correctionReason)
             LabeledValue("关联轮次", round.relatedRoundNo?.toString())
@@ -434,7 +444,7 @@ private fun WaitBlock(record: RepairWaitRecordDto) {
         LabeledValue("待料结束", TimeUtil.display(record.endedAt))
         LabeledValue(
             if (record.open) "暂估时长" else "待料时长",
-            TimeUtil.minutesText(record.minutes)
+            timingText(record.minutes, reversed(record.startedAt, record.endedAt))
         )
         LabeledValue("恢复原因", record.resumeReason)
     }

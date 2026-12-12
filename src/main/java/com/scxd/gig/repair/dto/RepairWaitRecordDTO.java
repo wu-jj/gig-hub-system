@@ -1,9 +1,9 @@
 package com.scxd.gig.repair.dto;
 
 import com.scxd.gig.repair.entity.RepairWaitRecord;
+import com.scxd.gig.repair.service.RepairTimes;
 import io.swagger.v3.oas.annotations.media.Schema;
 
-import java.time.Duration;
 import java.time.LocalDateTime;
 
 /**
@@ -34,8 +34,9 @@ public record RepairWaitRecordDTO(
         boolean open
 ) {
 
-    public static RepairWaitRecordDTO of(RepairWaitRecord record, LocalDateTime now) {
-        LocalDateTime end = null == record.getEndedAt() ? now : record.getEndedAt();
+    /** 保留未关闭标记供核对，终态单不再给出持续增长的暂估值。 */
+    public static RepairWaitRecordDTO of(RepairWaitRecord record, LocalDateTime estimateAt) {
+        LocalDateTime end = record.isOpen() ? estimateAt : record.getEndedAt();
         return new RepairWaitRecordDTO(
                 record.getRoundNo(),
                 record.getPurchaseNo(),
@@ -45,7 +46,7 @@ public record RepairWaitRecordDTO(
                 record.getStartedBy(),
                 record.getEndedBy(),
                 record.getOperationNo(),
-                Duration.between(record.getStartedAt(), end).toMinutes(),
+                RepairTimes.duration(record.getStartedAt(), end),
                 record.isOpen()
         );
     }

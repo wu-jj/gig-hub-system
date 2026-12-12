@@ -90,6 +90,7 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import { menuItems } from '@/router'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
 import { queryTodos, unreadCount } from '@/api/notification'
@@ -116,22 +117,9 @@ const todoStats = computed(() => {
     .filter((stat) => stat.count > 0)
 })
 
-const quickLinks = computed(() => {
-  const links = [
-    { name: 'DebugOrderList', label: '调试单', perm: PERM.DEBUG_QUERY },
-    { name: 'InspectionPool', label: '本车间待检池', perm: PERM.DEBUG_INSPECTION_POOL },
-    { name: 'RepairOrderList', label: '维修单', perm: PERM.REPAIR_QUERY },
-    { name: 'PurchaseOrderList', label: '采购审批与跟进', perm: PERM.PURCHASE_QUERY },
-    { name: 'MessageList', label: '站内消息', perm: PERM.MESSAGE_QUERY },
-    { name: 'TodoList', label: '我的待办', perm: PERM.TODO_QUERY },
-    { name: 'Organization', label: '组织与设备台账', perm: PERM.FACTORY_QUERY },
-    { name: 'Catalog', label: '产品工序与故障分类', perm: PERM.PRODUCT_QUERY },
-    { name: 'AccountList', label: '账号与授权', perm: PERM.USER_LIST },
-    { name: 'RoleList', label: '角色与权限', perm: PERM.ROLE_MANAGE },
-    { name: 'AuditQuery', label: '审计流水', perm: PERM.AUDIT_QUERY }
-  ]
-  return links.filter((link) => auth.has(link.perm))
-})
+const quickLinks = computed(() => menuItems()
+  .filter(item => item.name !== 'Workbench')
+  .map(item => ({ name: item.name, label: item.meta.title })))
 
 async function loadTodos() {
   if (!auth.has(PERM.TODO_QUERY)) return

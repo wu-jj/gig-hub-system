@@ -62,6 +62,18 @@ class RepairLifecycleTest {
     }
 
     @Test
+    @DisplayName("补齐经办人不算上报，之后超时转交上级才增加一次层级")
+    void firstHandlerIsNotAnEscalation() {
+        RepairOrder order = order();
+        order.transition(RepairOrderStatus.WAIT_CONFIRM, null, NOW);
+        order.escalate(8L);
+        assertThat(order.getCurrentHandlerId()).isEqualTo(8L);
+        assertThat(order.getEscalationLevel()).isZero();
+        order.escalate(9L);
+        assertThat(order.getEscalationLevel()).isOne();
+    }
+
+    @Test
     @DisplayName("确认接单一次写入本人回执，但必须另行手动开工")
     void acceptAndStartAreDistinct() {
         RepairOrder order = order();
@@ -141,7 +153,7 @@ class RepairLifecycleTest {
         when(assignments.availableForRework(order, NOW.plusMinutes(40))).thenReturn(worker);
         lifecycle.requestConfirmation(order, 3L, NOW);
         verify(assignments).end(item, NOW, "REQUEST_CONFIRM");
-        verify(deadlines).escalation("WO-1", 1L, true, 4L, NOW);
+        verify(deadlines).escalation("WO-1", 1L, true, 4L, order.getWorkshopId(), NOW);
         assertThat(order.getStatus()).isEqualTo(RepairOrderStatus.WAIT_CONFIRM);
         order.escalate(5L);
         assertThat(order.getStatusChangedAt()).isEqualTo(NOW);

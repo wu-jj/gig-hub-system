@@ -2,6 +2,13 @@ package com.scxd.gig.app.ui.common
 
 import android.content.res.Configuration
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -85,7 +92,7 @@ internal fun DateFilterFields(
 /** 现场按日历选日期。起止日期可分别清除，日期选择器的毫秒值始终按 UTC 零点转换。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun DateFilterField(label: String, value: String?, onChange: (String) -> Unit) {
+internal fun DateFilterField(label: String, value: String?, onChange: (String) -> Unit) {
     var picking by rememberSaveable { mutableStateOf(false) }
     PickerField(label, value, placeholder = "不限", onClick = { picking = true })
     if (!picking) return
@@ -136,14 +143,29 @@ internal fun <T> FilterChoice(label: String, value: T?, options: Map<T, String>,
 
 /** 接口逐页返回单据；后续页可能仍有同一天的单，避免把当前数量误报为全天总数。 */
 @Composable
-private fun DateGroupHeader(title: String, count: Int, hasMore: Boolean, collapsed: Boolean, toggle: () -> Unit) {
-    val quantity = if (hasMore) "已加载 $count 单" else "$count 单"
-    Text(
-        "$title · $quantity  ${if (collapsed) "展开" else "收起"}",
-        style = MaterialTheme.typography.titleSmall,
-        color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.fillMaxWidth().clickable(onClick = toggle).padding(vertical = 10.dp)
-    )
+private fun DateGroupHeader(day: ListDateGroup, count: Int, hasMore: Boolean, collapsed: Boolean,
+                            unit: String, showKind: Boolean, toggle: () -> Unit) {
+    val date = remember(day.date) { day.date?.let { runCatching { LocalDate.parse(it) }.getOrNull() } }
+    val today = LocalDate.now(java.time.ZoneId.of("Asia/Hong_Kong"))
+    val quantity = if (hasMore) "已加载 $count $unit" else "$count $unit"
+    Surface(onClick = toggle, shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 46.dp).padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (date == today) Text("今天", color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.Bold, fontSize = 12.sp)
+            Column {
+                Text(day.date ?: day.title, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                if (showKind && date != null) Text(day.kind, fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Text(date?.let { "周" + "一二三四五六日"[it.dayOfWeek.value - 1] }.orEmpty(),
+                modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(quantity + if (collapsed) "  展开 ▾" else "  收起 ▴", fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
 }
 
 internal fun String.invalidFilterId(): Boolean =
@@ -184,15 +206,19 @@ internal fun <T> LazyListScope.dateGroups(
     onToggle: (List<String>) -> Unit,
     group: (T) -> ListDateGroup,
     key: (T) -> String,
+    unit: String = "单",
     card: @Composable (T) -> Unit
 ) {
-    val today = LocalDate.now().toString()
-    list.items.groupedByDate(group, key).forEach { (day, rows) ->
+    val today = LocalDate.now(java.time.ZoneId.of("Asia/Hong_Kong")).toString()
+    // 同一天可能同时出现未派单和已派单，标明分组依据，避免混淆两组单据。
+    val groups = list.items.groupedByDate(group, key)
+    val showKind = groups.map { it.key.kind }.distinct().size > 1
+    groups.forEach { (day, rows) ->
         val title = day.title
         val changed = title in toggled
         val expanded = (day.date == today) != changed
         item(key = "date-$title") {
-            DateGroupHeader(title, rows.size, list.hasMore, !expanded) {
+            DateGroupHeader(day, rows.size, list.hasMore, !expanded, unit, showKind) {
                 onToggle(if (changed) toggled - title else toggled + title)
             }
         }

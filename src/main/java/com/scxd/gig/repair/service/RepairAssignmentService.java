@@ -94,7 +94,7 @@ public class RepairAssignmentService {
             order.assign(item, snapshot);
         }
         if (!approval) {
-            deadlines.assigned(item, now);
+            deadlines.assigned(item, worker.getWorkshopId(), now);
             if (continuation) {
                 deadlines.responded(item.getId());
             }
@@ -105,7 +105,7 @@ public class RepairAssignmentService {
     /** 批准时再次验证人员与班次，不能将旧申请静默转移给代班人。 */
     void approve(RepairAssignment item, UserInfo worker, LocalDateTime now) {
         item.approve(now, scheduleId(worker, item.getScheduleId(), now));
-        deadlines.assigned(item, now);
+        deadlines.assigned(item, worker.getWorkshopId(), now);
     }
 
     private Long scheduleId(UserInfo worker, Long scheduleId, LocalDateTime now) {

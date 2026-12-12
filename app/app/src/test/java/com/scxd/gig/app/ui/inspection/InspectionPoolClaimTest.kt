@@ -1,5 +1,10 @@
 package com.scxd.gig.app.ui.inspection
 
+import com.scxd.gig.app.core.constant.Perm
+import com.scxd.gig.app.core.constant.Roles
+import com.scxd.gig.app.data.model.UserVo
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import com.scxd.gig.app.data.model.DebugOrderDetailDto
 import com.scxd.gig.app.data.model.DebugOrderDto
 import com.scxd.gig.app.data.model.DebugRoundDto
@@ -9,6 +14,17 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class InspectionPoolClaimTest {
+
+    @Test
+    fun `领取要求检验员角色和原单详情领取两项权限`() {
+        val inspector = UserVo(userId = 12, roles = listOf(Roles.INSPECTOR),
+            permissionCodes = listOf(Perm.DEBUG_DETAIL, Perm.DEBUG_CLAIM))
+        assertTrue(inspector.canClaimInspection())
+        assertFalse(inspector.copy(roles = emptyList()).canClaimInspection())
+        assertFalse(inspector.copy(permissionCodes = listOf(Perm.DEBUG_CLAIM)).canClaimInspection())
+        assertFalse(inspector.copy(permissionCodes = listOf(Perm.DEBUG_DETAIL)).canClaimInspection())
+        assertFalse(inspector.copy(userId = null).canClaimInspection())
+    }
 
     private val card = InspectionPoolDto(orderNo = "DEBUG001", roundNo = 2, dispatchNo = 1)
 

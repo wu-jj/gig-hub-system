@@ -24,6 +24,7 @@ import com.scxd.gig.security.authentication.user.domain.UserInfo;
 import com.scxd.gig.security.authentication.user.infrastructure.UserRepository;
 import com.scxd.gig.workflow.entity.EmployeeShiftSchedule;
 import com.scxd.gig.workflow.entity.WorkflowDeadline;
+import com.scxd.gig.workflow.entity.WorkflowDeadline.Outcome;
 import com.scxd.gig.workflow.repository.DeadlineRepository;
 import com.scxd.gig.workflow.repository.ShiftRepository;
 import lombok.RequiredArgsConstructor;
@@ -33,7 +34,9 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.Supplier;
 
+import static com.scxd.gig.workflow.entity.WorkflowDeadline.Outcome.*;
 import static com.scxd.gig.workflow.service.DeadlineService.*;
 
 /**
@@ -59,19 +62,21 @@ public class DeadlineExecutor {
 
     /** 业务动作、事件、站内消息、待办和执行标记同事务提交，异常时全部回滚。 */
     @Transactional
-    public void execute(Long id, String no, LocalDateTime now) {
+    public void execute(Long id, String no, Supplier<LocalDateTime> clock) {
         RepairOrder order = orders.lockByRepairNo(no).orElse(null);
         WorkflowDeadline task = tasks.lockTask(id).orElse(null);
+        // 排队等锁期间，临时授权或班次可能已经结束。办理和下一级计时共用取锁后的时点。
+        LocalDateTime now = clock.get();
         if (task == null || !no.equals(task.getBizNo()) || !"PENDING".equals(task.getStatus())
                 || task.getTriggerAt().isAfter(now)) {
             return;
         }
-        boolean valid = order != null && !order.getStatus().isTerminal() && switch (task.getTaskType()) {
+        Outcome outcome = order == null || order.getStatus().isTerminal() ? CANCELLED : switch (task.getTaskType()) {
             case CONFIRM_TIMEOUT -> confirm(order, task, now);
             case EXCEPTION_TIMEOUT -> exception(order, task, now);
-            default -> assignment(order, task, now);
+            default -> assignment(order, task, now) ? DONE : CANCELLED;
         };
-        task.finish(valid, now);
+        task.finish(outcome, now);
     }
 
     /** 失败计数在原事务回滚后单独提交，待下轮继续执行。 */
@@ -119,9 +124,9 @@ public class DeadlineExecutor {
         if (!beforeShift && !RECEIPT_REMINDER.equals(task.getTaskType())) return false;
         // 旧版把错过的班前提醒改到派单当时。补扫这类存量任务时同样不补发，开班后只保留正式催办。
         if (beforeShift) {
-            if (shift == null || !item.getAssignedAt().isBefore(base.minusMinutes(10))
-                    || now.isBefore(base.minusMinutes(10)) || !now.isBefore(base)) return false;
-        } else if (now.isBefore(base.plusMinutes(15)) || !now.isBefore(base.plusMinutes(30))) {
+            if (shift == null || !item.getAssignedAt().isBefore(task.getTriggerAt())
+                    || !task.getTriggerAt().isBefore(base) || !now.isBefore(base)) return false;
+        } else if (!task.getTriggerAt().isAfter(base) || !deadlines.receiptOpen(item, now)) {
             return false;
         }
         if (!canNotifyWorker(order, item, shift)) return false;
@@ -153,44 +158,44 @@ public class DeadlineExecutor {
             workflow.timeout(item.getId(), true, now);
             return true;
         }
-        if (replaced || !now.isBefore(end) || now.isBefore(end.minusMinutes(15))
+        if (replaced || !now.isBefore(end) || !deadlines.matchesShiftEnd(item, end)
                 || !canNotifyWorker(order, item, shift)) return false;
         send(order, task, item.getEmployeeId(), MessageType.REPAIR_HANDOVER,
                 "临近下班，请确认交接", "尚未完成的维修请及时发起交接", now);
         return true;
     }
 
-    private boolean confirm(RepairOrder order, WorkflowDeadline task, LocalDateTime now) {
+    private Outcome confirm(RepairOrder order, WorkflowDeadline task, LocalDateTime now) {
         if (order.getStatus() != RepairOrderStatus.WAIT_CONFIRM
-                || task.getSourceId() != order.getCurrentRoundNo().longValue()) return false;
+                || task.getSourceId() != order.getCurrentRoundNo().longValue()) return CANCELLED;
         return transfer(order, task, null, order.getWorkshopId(), true, now);
     }
 
-    private boolean exception(RepairOrder order, WorkflowDeadline task, LocalDateTime now) {
+    private Outcome exception(RepairOrder order, WorkflowDeadline task, LocalDateTime now) {
         RepairException problem = exceptions.findById(task.getSourceId()).orElse(null);
-        if (problem == null || !problem.isOpen() || !order.getRepairNo().equals(problem.getRepairNo())) return false;
+        if (problem == null || !problem.isOpen() || !order.getRepairNo().equals(problem.getRepairNo())) return CANCELLED;
         RepairAssignment item = assignments.findById(problem.getAssignmentId()).orElse(null);
-        if (item == null || !order.getRepairNo().equals(item.getRepairNo())) return false;
+        if (item == null || !order.getRepairNo().equals(item.getRepairNo())) return CANCELLED;
         Long workshopId = order.getWorkshopId();
         if ("HELPER_APPROVAL".equals(problem.getExceptionType())) {
             if (!item.isHelper() || !"WAIT_APPROVAL".equals(item.getStatus())
-                    || problem.getHandlerId() != null && !task.getRecipientId().equals(problem.getHandlerId())) return false;
+                    || problem.getHandlerId() != null && !task.getRecipientId().equals(problem.getHandlerId())) return CANCELLED;
             workshopId = users.findById(item.getEmployeeId()).filter(RepairWorkflowAccess::eligibleRepairer)
                     .filter(user -> order.getFactoryId().equals(user.getFactoryId()))
                     .map(UserInfo::getWorkshopId).orElse(null);
             if (workshopId == null || workshopId.equals(order.getWorkshopId())) {
                 approvals.invalidate(order, item, problem, now);
-                return true;
+                return DONE;
             }
         }
         return transfer(order, task, problem, workshopId, !item.isHelper(), now);
     }
 
     /** 只转交当前事项；协作拒接和借人审批不得抢占主单负责人。 */
-    private boolean transfer(RepairOrder order, WorkflowDeadline task, RepairException problem,
+    private Outcome transfer(RepairOrder order, WorkflowDeadline task, RepairException problem,
                              Long workshopId, boolean main, LocalDateTime now) {
         Long previous = problem == null ? order.getCurrentHandlerId() : problem.getHandlerId();
-        if (previous != null && !task.getRecipientId().equals(previous)) return false;
+        if (previous != null && !task.getRecipientId().equals(previous)) return CANCELLED;
         boolean approval = problem != null && "HELPER_APPROVAL".equals(problem.getExceptionType());
         TodoType type = problem == null ? TodoType.REPAIR_CONFIRM
                 : approval ? TodoType.REPAIR_HELPER_APPROVAL : TodoType.REPAIR_COORDINATE;
@@ -220,6 +225,7 @@ public class DeadlineExecutor {
                 }
                 deadlines.schedule(task.getBizNo(), task.getSourceId(), task.getTaskType(),
                         task.getRecipientId(), task.getEscalationLevel(), now.plusMinutes(5));
+                return RECHECKED;
             } else {
                 if (!tasks.existsByBizTypeAndBizNoAndSourceIdAndTaskTypeAndRecipientIdAndEscalationLevelAndStatus(
                         task.getBizType(), task.getBizNo(), task.getSourceId(), task.getTaskType(), previous,
@@ -228,9 +234,9 @@ public class DeadlineExecutor {
                             "未找到可继续转交的上级，请及时线下核实", now, selection.auditReason());
                 }
                 deadlines.schedule(task.getBizNo(), task.getSourceId(), task.getTaskType(),
-                        previous, task.getEscalationLevel(), now.plusMinutes(30));
+                        previous, task.getEscalationLevel(), deadlines.nextDeadline(workshopId, false, now));
             }
-            return true;
+            return DONE;
         }
         if (problem != null) problem.escalate(next);
         if (main && Objects.equals(order.getCurrentHandlerId(), previous)) order.escalate(next);
@@ -240,11 +246,14 @@ public class DeadlineExecutor {
         }
         notifications.openTodo(new TodoCommand(next, type, AuditBusinessType.REPAIR, no));
         send(order, task, next, MessageType.REPAIR_ESCALATE, problem == null ? "维修验收待处理" : "维修异常待处理",
-                previous == null ? "已找到当班经办人，转交处理" : "原负责人 " + previous + " 超过 30 分钟未处理，已转交上级",
+                previous == null ? "已找到当班经办人，转交处理" : "原负责人 " + previous + " 超过办理时限，已转交上级",
                 now, selection.auditReason());
         deadlines.schedule(no, task.getSourceId(), task.getTaskType(), next,
-                task.getEscalationLevel() + 1, now.plusMinutes(30));
-        return true;
+                task.getEscalationLevel() + (previous == null ? 0 : 1),
+                deadlines.nextDeadline(workshopId, problem == null && previous == null
+                        && task.getEscalationLevel() == 0, now));
+        // 占位编号可能恰好是新经办人本人。补齐负责人不能占用该人本级首次超时提醒。
+        return previous == null ? RECHECKED : DONE;
     }
 
     private boolean stillPending(String no, Long previous, boolean approval) {

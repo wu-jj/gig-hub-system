@@ -27,6 +27,11 @@ public interface AttachmentBizHandler {
      */
     void validate(AttachmentUploadCommand command, OperatorContext operator);
 
+    /** 每轮限一张的阶段须在 validate 中先锁定业务轮次，保证首张上传也能串行判断。 */
+    default boolean singlePerRound() {
+        return false;
+    }
+
     /**
      * 附件确认后的业务联动。与附件记录处于同一事务，附件回滚时业务联动一并回滚。
      */

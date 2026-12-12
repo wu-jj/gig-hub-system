@@ -44,23 +44,24 @@ public class RepairExceptionService {
         Long handler = "HELPER_APPROVAL".equals(type)
                 ? roster.approvalLeader(item.getEmployeeId(), workshopId, now, reporter)
                 : roster.dutyLeader(item.getEmployeeId(), workshopId, now);
-        return open(item, type, reporter, now, handler);
+        return open(item, type, reporter, now, handler, workshopId);
     }
 
     /** 失效的邀请由原申请人重新安排；原申请人已调离或收权时转给本车间值班领导。 */
     RepairException invalidHelper(RepairOrder order, RepairAssignment item, Long applicant, LocalDateTime now) {
         Long handler = applicant == null || roster.needsReplacement(applicant, order.getWorkshopId(), 100211L, now)
                 ? roster.dutyLeader(null, order.getWorkshopId(), now) : applicant;
-        return open(item, "HELPER_INVALID", null, now, handler);
+        return open(item, "HELPER_INVALID", null, now, handler, order.getWorkshopId());
     }
 
-    private RepairException open(RepairAssignment item, String type, Long reporter, LocalDateTime now, Long handler) {
+    private RepairException open(RepairAssignment item, String type, Long reporter, LocalDateTime now, Long handler,
+                                 Long workshopId) {
         RepairException problem = exceptions.save(RepairException.report(UUID.randomUUID().toString().replace("-", ""),
                 item, type, reporter, now, handler));
         if (handler != null) {
             notifications.openTodo(new TodoCommand(handler, todoType(problem), AuditBusinessType.REPAIR, item.getRepairNo()));
         }
-        deadlines.escalation(item.getRepairNo(), problem.getId(), false, handler, now);
+        deadlines.escalation(item.getRepairNo(), problem.getId(), false, handler, workshopId, now);
         return problem;
     }
 

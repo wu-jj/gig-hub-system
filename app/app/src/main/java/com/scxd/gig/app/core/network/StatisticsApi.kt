@@ -1,12 +1,13 @@
 package com.scxd.gig.app.core.network
 
 import com.scxd.gig.app.data.model.ApiEnvelope
-import kotlinx.serialization.Serializable
+import com.scxd.gig.app.data.model.StatisticsSummary
 import retrofit2.Response
 import retrofit2.http.GET
 import retrofit2.http.Path
 import retrofit2.http.Query
 
+/** 统计摘要与单据下钻共用同一组筛选，未选指标时只返回摘要。 */
 interface StatisticsApi {
     @GET("app/statistics/{type}")
     suspend fun statistics(
@@ -19,35 +20,8 @@ interface StatisticsApi {
         @Query("assigneeId") assigneeId: Long?,
         @Query("product") product: String?,
         @Query("process") process: String?,
-        @Query("faultType") faultType: String?
+        @Query("faultType") faultType: String?,
+        @Query("lineId") lineId: Long? = null,
+        @Query("status") status: String? = null
     ): Response<ApiEnvelope<StatisticsSummary>>
 }
-
-@Serializable
-data class StatisticsSummary(
-    val scope: String,
-    val from: String,
-    val before: String,
-    val totals: Map<String, Double?>,
-    val orders: List<StatisticsOrder>,
-    val hasMore: Boolean,
-    val personnel: List<StatisticsPersonnel> = emptyList()
-)
-
-@Serializable
-data class StatisticsOrder(
-    val orderNo: String,
-    val status: String,
-    val machineName: String? = null,
-    val attribution: String
-)
-
-
-@Serializable
-data class StatisticsPersonnel(
-    val assigneeId: Long,
-    val assigneeSnapshot: String? = null,
-    val total: Long,
-    val completed: Long,
-    val active: Long
-)

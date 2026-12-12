@@ -1,171 +1,240 @@
 package com.scxd.gig.app.ui.statistics
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.scxd.gig.app.core.network.ApiClient
-import com.scxd.gig.app.core.network.StatisticsSummary
-import com.scxd.gig.app.core.network.apiData
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import com.scxd.gig.app.core.constant.Perm
+import com.scxd.gig.app.core.constant.Roles
+import com.scxd.gig.app.core.util.TimeUtil
 import com.scxd.gig.app.core.util.snapshotDisplayName
-import kotlinx.coroutines.ensureActive
-import java.time.LocalDate
-import java.time.ZoneId
-import java.util.Locale
+import com.scxd.gig.app.data.model.*
+import com.scxd.gig.app.ui.common.*
+import com.scxd.gig.app.ui.navigation.canViewStatistics
 
-@OptIn(ExperimentalMaterial3Api::class)
+/** 路由仅提供首选业务线。角色与权限必须同时满足，单权限账号只展示可用的一项。 */
+internal fun UserVo.statisticsTypes() = listOf("DEBUG", "REPAIR").filter { canViewStatistics(it) }
+
+private fun title(type: String) = if (type == "DEBUG") "调试统计" else "维修统计"
+
+/** 摘要与下钻共处一页，恢复前台时重新核验服务端授权与当前状态。 */
 @Composable
-fun StatisticsScreen(
-    apiClient: ApiClient,
+internal fun StatisticsScreen(
+    viewModel: StatisticsViewModel,
     type: String,
+    user: UserVo,
     onOrderClick: (String, String) -> Unit,
     onBack: () -> Unit,
     bottomBar: @Composable () -> Unit = {}
 ) {
-    val debug = type == "DEBUG"
-    var period by rememberSaveable(type) { mutableStateOf("DAY") }
-    var date by rememberSaveable(type) { mutableStateOf(LocalDate.now(ZoneId.of("Asia/Hong_Kong")).toString()) }
-    var machine by rememberSaveable(type) { mutableStateOf("") }
-    var assignee by rememberSaveable(type) { mutableStateOf("") }
-    var product by rememberSaveable(type) { mutableStateOf("") }
-    var process by rememberSaveable(type) { mutableStateOf("") }
-    var faultType by rememberSaveable(type) { mutableStateOf("") }
-    var metric by rememberSaveable(type) { mutableStateOf<String?>(null) }
-    var page by rememberSaveable(type) { mutableStateOf(1) }
-    var applied by rememberSaveable(type) {
-        mutableStateOf(arrayListOf(date, "", "", "", "", ""))
+    val allowed = user.statisticsTypes()
+    if (allowed.isEmpty()) {
+        LaunchedEffect(Unit) { onBack() }
+        return
     }
-    var refresh by remember { mutableStateOf(0) }
-    var showFilters by rememberSaveable { mutableStateOf(false) }
-    var summary by remember(type) { mutableStateOf<StatisticsSummary?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var loading by remember { mutableStateOf(false) }
-    val labels = if (debug) debugStats else repairStats
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle, viewModel, user) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            val current = viewModel.state.value.request
+            if (current.type !in allowed) viewModel.query(current.switchTo(type.takeIf { it in allowed } ?: allowed.first()))
+            viewModel.observe()
+        }
+    }
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val request = state.request
+    if (request.type !in allowed) return
+    val debug = request.type == "DEBUG"
+    val workshop = user.hasRole(Roles.WORKSHOP_DIRECTOR) || (!debug && user.hasRole(Roles.REPAIR_SUPERVISOR))
+    val applied = request.applied
+    val result = state.result
+    val list = rememberLazyListState()
+    // 恢复前台时先清空数据重新鉴权。等待期间让短列表使用独立位置，避免挤掉原单返回前的滚动位置。
+    val placeholder = rememberLazyListState()
+    var filtering by rememberSaveable(request.type) { mutableStateOf(false) }
+    var toggled by rememberSaveable(request) { mutableStateOf(emptyList<String>()) }
+    var summaryOffset by rememberSaveable { mutableIntStateOf(0) }
+    var pending by remember { mutableStateOf<StatisticsRequest?>(null) }
+    fun navigate(next: StatisticsRequest, restore: Boolean = false) {
+        if (request.metric == null && next.metric != null) summaryOffset = list.firstVisibleItemScrollOffset
+        if (next.metric == null && !restore) summaryOffset = 0
+        pending = next
+        viewModel.query(next)
+    }
+    fun back() {
+        if (request.metric == null) onBack() else navigate(request.summary(), restore = true)
+    }
+    fun apply(filters: StatisticsFilters) = navigate(StatisticsRequest(filters, type = request.type))
+    fun drill(metric: String, person: Long? = request.person) =
+        navigate(request.copy(metric = metric, person = person, page = 1))
 
-    LaunchedEffect(type, period, metric, page, refresh) {
-        val parsedDate = runCatching { LocalDate.parse(applied[0]) }.getOrNull()
-        val userId = applied[2].toLongOrNull()
-        if (parsedDate == null || (applied[2].isNotEmpty() && (userId == null || userId <= 0))) {
-            error = "请输入有效日期和人员编号"
-            loading = false
-            return@LaunchedEffect
+    // 仅主动导航消费一次定位请求。重试、普通刷新、从原单返回均不主动滚动。
+    LaunchedEffect(request, state.loading, pending) {
+        if (pending != request || state.loading || result == null) return@LaunchedEffect
+        if (request.metric == null) list.scrollToItem(0, summaryOffset) else list.scrollToItem(1)
+        pending = null
+    }
+    BackHandler(enabled = request.metric != null) { back() }
+    if (filtering) {
+        StatisticsFilterDialog(debug, workshop, applied, { filtering = false }) {
+            filtering = false
+            apply(it)
         }
-        error = null
-        loading = true
-        val result = apiData {
-            apiClient.service.statistics(
-                type.lowercase(Locale.ROOT), parsedDate.toString(), period, metric, page,
-                applied[1].ifEmpty { null }, userId, applied[3].ifEmpty { null },
-                applied[4].ifEmpty { null }, applied[5].ifEmpty { null }
-            )
-        }
-        ensureActive()
-        result.onSuccess { summary = it }.onFailure { error = it.message ?: "统计查询失败" }
-        loading = false
     }
     Scaffold(bottomBar = bottomBar, topBar = {
-        TopAppBar(
-            title = { Text(if (debug) "调试统计" else "维修统计") },
-            navigationIcon = { TextButton(onClick = onBack) { Text("返回") } },
-            actions = { TextButton(onClick = { showFilters = !showFilters }) { Text("筛选") } }
-        )
-    }) { padding ->
+        GigTopBar("统计摘要", ::back)
+    }) { insets ->
+        val cards = result?.let { statisticsCards(debug, it.totals) }.orEmpty()
+        val extra = result?.let { extraCards(debug, it.totals, request.metric) }.orEmpty()
+        val selected = (cards + extra).firstOrNull { it.metric != null && it.metric == request.metric }
         LazyColumn(
-            modifier = Modifier.padding(padding).padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            state = if (result == null) placeholder else list, modifier = Modifier.fillMaxSize().padding(insets),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            item {
-                Row {
-                    TextButton(onClick = { period = "DAY"; page = 1 }) { Text(if (period == "DAY") "按日 ✓" else "按日") }
-                    TextButton(onClick = { period = "MONTH"; page = 1 }) { Text(if (period == "MONTH") "按月 ✓" else "按月") }
-                }
-                OutlinedTextField(date, { date = it }, label = { Text("日期（YYYY-MM-DD）") }, singleLine = true)
-                if (showFilters) {
-                    OutlinedTextField(machine, { machine = it }, label = { Text("机台号或名称") }, singleLine = true)
-                    OutlinedTextField(assignee, { assignee = it }, label = { Text("人员编号") }, singleLine = true)
-                    if (debug) {
-                        OutlinedTextField(product, { product = it }, label = { Text("产品型号") }, singleLine = true)
-                        OutlinedTextField(process, { process = it }, label = { Text("工序") }, singleLine = true)
-                    } else {
-                        OutlinedTextField(faultType, { faultType = it }, label = { Text("故障类型") }, singleLine = true)
+            item("summary") {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    StatisticsNotice(result?.let { it.scope == "WORKSHOP" } ?: workshop)
+                    StatisticsTabs(allowed, request.type) {
+                        navigate(if (it == request.type) request.summary() else request.switchTo(it))
                     }
+                    PeriodFields(applied, ::apply)
+                    applied.description(debug).takeIf { it.isNotEmpty() }?.let { Caption(it) }
+                    if (result == null) {
+                        if (state.error != null) {
+                            ErrorBlock(state.error.orEmpty(), { viewModel.query() })
+                            TextButton({ filtering = true }) { Text("调整筛选") }
+                        } else LoadingBlock()
+                        return@Column
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val range = if (applied.period == "MONTH") applied.date.take(7) else applied.date
+                        Text("${title(request.type)} · $range", fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Bold,
+                            color = statColor(0xFF50637A))
+                        Text(if (result.scope == "SELF") user.displayLabel else result.workshopName ?: user.workshopName ?: "本车间",
+                            Modifier.weight(1f), fontSize = 11.sp, lineHeight = 17.sp, color = statColor(0xFF5C6C80),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.End, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    StatisticsGrid(cards) { drill(it) }
+                    if (workshop && result.scope == "WORKSHOP" && result.personnel.isNotEmpty()) {
+                        Personnel(result.personnel, debug) { drill("TOTAL", it) }
+                    }
+                    Caption("口径：调试按首次派单日期计唯一单数，准备重派/返工不增单；维修工时为各轮到岗至完工之和，待料另列且不扣减。")
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) {
+                            result.queriedAt?.let { Caption("更新于 ${TimeUtil.displayShort(it)}") }
+                        }
+                        TextButton({ filtering = true }) { Text("筛选", fontSize = 12.sp) }
+                        TextButton({ viewModel.query() }, enabled = !state.loading) { Text("刷新", fontSize = 12.sp) }
+                    }
+                    if (extra.isNotEmpty()) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            extra.forEach { card ->
+                                Text("${card.label} ${card.value} 单 ›", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.clickable { drill(requireNotNull(card.metric)) }.padding(vertical = 8.dp))
+                            }
+                        }
+                    }
+                    if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
                 }
-                Button(onClick = {
-                    applied = arrayListOf(date, machine, assignee, product, process, faultType)
-                        .mapTo(arrayListOf()) { it.trim() }
-                    metric = null
-                    page = 1
-                    refresh++
-                }) { Text("查询") }
-                if (loading) Text("正在加载")
-                error?.let { Text(it) }
             }
-            val result = summary
-            if (result != null && !loading && error == null) {
-                item {
-                    val scope = if (result.scope == "SELF") "本人" else "本车间"
-                    val end = LocalDate.parse(result.before).minusDays(1)
-                    Text("$scope · ${result.from} 至 $end")
-                    val total = result.totals["total"] ?: 0.0
-                    if (debug) {
-                        val rate = if (total > 0) number((result.totals["completed"] ?: 0.0) * 100 / total) + "%" else "无数据"
-                        Text("完成率 $rate")
+            if (result != null && selected != null && (!state.loading || state.refreshing)) {
+                statisticsDetails(result, selected, debug, request.page, toggled, { toggled = it },
+                    user.hasPermission(if (debug) Perm.DEBUG_DETAIL else Perm.REPAIR_DETAIL),
+                    { onOrderClick(request.type, it) }, ::back, { navigate(request.copy(page = it)) })
+            }
+        }
+    }
+}
+
+/** 浅色主题使用原型色值，深色主题使用系统可读的前景色。 */
+@Composable
+internal fun statColor(value: Long, dark: Color = MaterialTheme.colorScheme.onSurface) =
+    if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) dark else Color(value)
+
+@Composable
+internal fun Caption(value: String) {
+    Text(value, fontSize = 11.sp, lineHeight = 17.sp, color = statColor(0xFF5C6C80, MaterialTheme.colorScheme.onSurfaceVariant))
+}
+
+@Composable
+private fun StatisticsNotice(workshop: Boolean) {
+    Surface(shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, statColor(0xFFCBDEF8, MaterialTheme.colorScheme.outline)),
+        color = statColor(0xFFE9F1FC, MaterialTheme.colorScheme.primaryContainer)) {
+        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(vertical = 9.dp)) {
+            Spacer(Modifier.fillMaxHeight().width(3.dp).background(statColor(0xFF145DCA, MaterialTheme.colorScheme.primary)))
+            Text("${if (workshop) "本车间" else "本人"}统计摘要 · 与 Web 同口径。调试按首次派单日期计唯一单数，派前准备与作废单列。",
+                Modifier.padding(horizontal = 10.dp), fontSize = 12.sp, lineHeight = 19.sp,
+                color = statColor(0xFF1B4A80, MaterialTheme.colorScheme.onPrimaryContainer))
+        }
+    }
+}
+
+@Composable
+private fun StatisticsTabs(allowed: List<String>, active: String, onSelect: (String) -> Unit) {
+    Surface(shape = RoundedCornerShape(10.dp), color = statColor(0xFFF1F5FA, MaterialTheme.colorScheme.surfaceVariant),
+        border = BorderStroke(1.dp, statColor(0xFFDCE5F0, MaterialTheme.colorScheme.outlineVariant))) {
+        Row(Modifier.fillMaxWidth().padding(3.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            allowed.forEach { type ->
+                val selected = type == active
+                Surface(modifier = Modifier.weight(1f).selectable(selected, role = Role.Tab, onClick = { onSelect(type) }),
+                    color = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
+                    border = if (selected) BorderStroke(1.dp, statColor(0xFFC7D5E5, MaterialTheme.colorScheme.outline)) else null,
+                    shape = RoundedCornerShape(7.dp)) {
+                    Box(Modifier.heightIn(min = 34.dp), contentAlignment = Alignment.Center) {
+                        Text(title(type), fontSize = 12.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                            color = statColor(if (selected) 0xFF153251 else 0xFF50637A))
                     }
                 }
-                items(labels) { stat ->
-                    val value = result.totals[stat.key]
-                    val sample = stat.sampleKey?.let { "（${number(result.totals[it] ?: 0.0)} 单）" }.orEmpty()
-                    val display = value?.let { number(it) + if (stat.sampleKey == null) "" else " 分钟" } ?: "无数据"
-                    TextButton(
-                        onClick = { metric = stat.metric; page = 1 },
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text("${stat.label} $display$sample") }
-                }
-                if (result.personnel.isNotEmpty()) {
-                    item { Text("首次派单人员") }
-                    items(result.personnel, key = { it.assigneeId }) { person ->
-                        val name = person.assigneeSnapshot.snapshotDisplayName() ?: "#${person.assigneeId}"
-                        TextButton(onClick = {
-                            assignee = person.assigneeId.toString()
-                            applied = ArrayList(applied).apply { set(2, assignee) }
-                            metric = "TOTAL"
-                            page = 1
-                            refresh++
-                        }) {
-                            Text("$name · 总计 ${person.total} · 合格 ${person.completed} · 未完 ${person.active}")
-                        }
+            }
+        }
+    }
+}
+
+/** 同排卡片等高，时长和比例可随窄屏或大字体自然换行，不截断数值。 */
+@Composable
+private fun StatisticsGrid(cards: List<StatisticsCard>, onSelect: (String) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        cards.chunked(2).forEach { pair ->
+            Row(Modifier.fillMaxWidth().heightIn(min = 87.dp).height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                pair.forEach { card ->
+                    val tone = when (card.tone) {
+                        MetricTone.GREEN -> statColor(0xFF146C35, MaterialTheme.colorScheme.secondary)
+                        MetricTone.AMBER -> statColor(0xFF8A5200, MaterialTheme.colorScheme.tertiary)
+                        MetricTone.BRICK -> statColor(0xFFA62A1E, MaterialTheme.colorScheme.error)
+                        MetricTone.VIOLET -> statColor(0xFF5B467F, Color(0xFFDBC8FF))
+                        MetricTone.NORMAL -> statColor(0xFF17263B)
                     }
-                }
-                metric?.let { selected ->
-                    item { Text(labels.first { it.metric == selected }.label + "明细") }
-                    if (result.orders.isEmpty()) item { Text("暂无工单") }
-                    items(result.orders, key = { it.orderNo }) { order ->
-                        TextButton(onClick = { onOrderClick(type, order.orderNo) }) {
-                            Text(listOfNotNull(order.orderNo, order.machineName, statusText(order.status)).joinToString(" · "))
-                        }
-                    }
-                    item {
-                        Row {
-                            TextButton(onClick = { page-- }, enabled = page > 1) { Text("上一页") }
-                            TextButton(onClick = { page++ }, enabled = result.hasMore) { Text("下一页") }
+                    val click = if (card.metric != null && card.count != null)
+                        Modifier.clickable { onSelect(card.metric) } else Modifier
+                    Surface(modifier = Modifier.weight(1f).fillMaxHeight().then(click),
+                        shape = RoundedCornerShape(11.dp), border = BorderStroke(1.dp, statColor(0xFFDCE5F0, MaterialTheme.colorScheme.outlineVariant))) {
+                        Column(Modifier.padding(horizontal = 12.dp, vertical = 11.dp)) {
+                            Caption(card.label)
+                            Text(card.value, color = tone, fontWeight = FontWeight.Bold,
+                                fontSize = when { card.value.length > 10 -> 16.sp; card.value.length > 7 -> 19.sp; else -> 24.sp },
+                                lineHeight = 30.sp)
+                            Text(card.hint, fontSize = 10.sp, lineHeight = 15.sp, color = statColor(0xFF5C6C80))
                         }
                     }
                 }
@@ -174,40 +243,16 @@ fun StatisticsScreen(
     }
 }
 
-private data class Stat(val key: String, val label: String, val metric: String, val sampleKey: String? = null)
-
-private val commonStats = listOf(
-    Stat("total", "有效总数", "TOTAL"), Stat("completed", "已完成", "COMPLETED"),
-    Stat("active", "未完成", "ACTIVE"), Stat("rework_orders", "返工单数", "REWORK"),
-    Stat("rework_count", "返工次数", "REWORK"), Stat("voided", "作废", "VOIDED")
-)
-private val debugStats = commonStats + listOf(
-    Stat("preparing", "派前待准备", "PREPARING"), Stat("pre_dispatch_voided", "派前作废", "PRE_DISPATCH_VOIDED"),
-    Stat("feedback_orders", "准备异常单数", "FEEDBACK"), Stat("feedback_count", "准备反馈次数", "FEEDBACK")
-)
-private val repairStats = commonStats + listOf(
-    Stat("response_avg", "平均响应时长", "RESPONSE", "response_samples"),
-    Stat("repair_avg", "平均维修工时", "REPAIR_TIME", "repair_samples"),
-    Stat("cycle_avg", "平均修复周期", "CYCLE", "cycle_samples")
-)
-
-private fun number(value: Double): String =
-    if (value == value.toLong().toDouble()) value.toLong().toString() else String.format(Locale.ROOT, "%.1f", value)
-
-private fun statusText(status: String): String = when (status) {
-    "PENDING_PREP" -> "待准备"
-    "WAIT_ACCEPT" -> "待接单"
-    "DEBUGGING" -> "调试中"
-    "WAIT_INSPECT" -> "待检验"
-    "REWORKING" -> "返工中"
-    "QUALIFIED" -> "合格完成"
-    "VOIDED" -> "已作废"
-    "ACCEPTED" -> "已接单"
-    "WAIT_COORDINATION" -> "待协调"
-    "WAIT_HANDOVER" -> "待交接"
-    "REPAIRING" -> "维修中"
-    "PURCHASING" -> "采购中"
-    "WAIT_CONFIRM" -> "待验收"
-    "SUCCESS" -> "维修成功"
-    else -> status
+@Composable
+private fun Personnel(rows: List<StatisticsPersonnel>, debug: Boolean, onPerson: (Long) -> Unit) {
+    SectionCard("人员摘要", trailing = { Caption("按首次派单 / 报修日期") }) {
+        rows.forEach { row ->
+            HorizontalDivider(color = statColor(0xFFDCE5F0, MaterialTheme.colorScheme.outlineVariant))
+            val name = row.assigneeSnapshot.snapshotDisplayName() ?: "人员 #${row.assigneeId}"
+            val info = if (debug) "总 ${row.total} · 合格 ${row.completed} · 未完 ${row.active} · 返工 ${row.reworkOrders ?: "—"} · 派前 ${row.preparing ?: "—"}"
+                else "报修 ${row.total} · 成功 ${row.completed} · 在办 ${row.active}"
+            Text("$name · $info", fontSize = 11.sp, lineHeight = 17.sp, color = statColor(0xFF50637A),
+                modifier = Modifier.fillMaxWidth().clickable { onPerson(row.assigneeId) }.padding(vertical = 6.dp))
+        }
+    }
 }

@@ -2,6 +2,8 @@ package com.scxd.gig.app.ui.inspection
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.scxd.gig.app.core.constant.Perm
+import com.scxd.gig.app.core.constant.Roles
 import com.scxd.gig.app.core.network.ApiException
 import com.scxd.gig.app.core.session.SessionStore
 import com.scxd.gig.app.core.util.Ids
@@ -9,6 +11,7 @@ import com.scxd.gig.app.data.model.DebugClaimRequest
 import com.scxd.gig.app.data.model.DebugOrderDetailDto
 import com.scxd.gig.app.data.model.InspectionPoolBody
 import com.scxd.gig.app.data.model.InspectionPoolDto
+import com.scxd.gig.app.data.model.UserVo
 import com.scxd.gig.app.data.repository.DebugRepository
 import com.scxd.gig.app.ui.common.PagedState
 import com.scxd.gig.app.ui.common.Tone
@@ -35,7 +38,7 @@ class InspectionPoolViewModel(
     data class UiState(
         val list: PagedState<InspectionPoolDto> = PagedState(),
         val filters: InspectionPoolBody = InspectionPoolBody(),
-        val claimState: String = CLAIM_UNCLAIMED,
+        val claimState: String = CLAIM_ALL,
         val claimingOrderNo: String? = null,
         val message: String? = null,
         val messageTone: Tone = Tone.INFO
@@ -49,9 +52,11 @@ class InspectionPoolViewModel(
 
     val currentUserId: Long? get() = sessionStore.user?.userId
 
-    init {
-        load(1)
-    }
+    val canOpen: Boolean get() = sessionStore.user?.hasPermission(Perm.DEBUG_DETAIL) == true
+    val canClaim: Boolean get() = sessionStore.user.canClaimInspection()
+    val canInspect: Boolean get() = canOpen && sessionStore.user?.let {
+        it.hasRole(Roles.INSPECTOR) && it.hasPermission(Perm.DEBUG_INSPECT)
+    } == true
 
     fun onClaimStateChange(claimState: String) {
         if (_state.value.claimState == claimState) return
@@ -78,6 +83,7 @@ class InspectionPoolViewModel(
 
     /** 保留用户点中的轮次。详情若已进入新轮次，刷新池并由用户重新选择。 */
     fun claim(item: InspectionPoolDto) {
+        if (!canClaim || item.claimedBy != null) return
         val orderNo = item.orderNo ?: return
         val roundNo = item.roundNo ?: return
         if (_state.value.claimingOrderNo != null) return
@@ -175,3 +181,7 @@ internal fun InspectionPoolDto.claimVersion(detail: DebugOrderDetailDto): Int? {
 }
 
 internal fun InspectionPoolViewModel.UiState.query() = filters.copy(claimState = claimState)
+
+/** 待检池读取与领取分开授权；领取要先读原单版本，权限不全时不发起写请求。 */
+internal fun UserVo?.canClaimInspection(): Boolean = this != null && userId != null &&
+    hasRole(Roles.INSPECTOR) && hasPermission(Perm.DEBUG_DETAIL) && hasPermission(Perm.DEBUG_CLAIM)

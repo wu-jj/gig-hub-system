@@ -1,6 +1,9 @@
 package com.scxd.gig.app.ui.home
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -13,16 +16,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Checklist
-import androidx.compose.material.icons.filled.FactCheck
+import androidx.compose.material.icons.automirrored.filled.FactCheck
+import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Handyman
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -47,7 +49,9 @@ import com.scxd.gig.app.ui.common.SectionCard
 import com.scxd.gig.app.ui.common.StatusChip
 import com.scxd.gig.app.ui.common.Tone
 import com.scxd.gig.app.ui.navigation.Routes
+import com.scxd.gig.app.ui.navigation.canMonitor
 
+/** 按角色和单项权限共同决定首页入口及跳转地址。 */
 private data class HomeEntry(
     val title: String,
     val subtitle: String,
@@ -62,26 +66,26 @@ private val ALL_ENTRIES = listOf(
     HomeEntry("调试单", "派单、接单、反馈与送检", Icons.Default.Build, Routes.DEBUG_LIST, Perm.DEBUG_QUERY),
     HomeEntry("新建调试单", "保存待准备", Icons.Default.AddCircleOutline, Routes.DEBUG_CREATE, Perm.DEBUG_CREATE),
     // 待检池的服务层只放行检验员，主任虽有 100114 权限但调用会被拒，所以入口按角色收紧。
-    HomeEntry("待检池", "领取与判定", Icons.Default.FactCheck, Routes.INSPECTION_POOL, Perm.DEBUG_INSPECTION_POOL, Roles.INSPECTOR),
+    HomeEntry("待检池", "领取与判定", Icons.AutoMirrored.Filled.FactCheck, Routes.INSPECTION_POOL, Perm.DEBUG_INSPECTION_POOL, Roles.INSPECTOR),
     HomeEntry("维修单", "接单、协调与验收", Icons.Default.Handyman, Routes.REPAIR_LIST, Perm.REPAIR_QUERY),
     HomeEntry("新建报修", "报修派工", Icons.Default.AddCircleOutline, Routes.REPAIR_CREATE, Perm.REPAIR_CREATE),
     HomeEntry("采购", "申请、审批与到货", Icons.Default.ShoppingCart, Routes.PURCHASE_LIST, Perm.PURCHASE_QUERY),
-    HomeEntry("站内消息", "派单与结果通知", Icons.Default.Notifications, Routes.MESSAGES, Perm.MESSAGE_QUERY),
+    HomeEntry("消息中心", "派单与结果通知", Icons.Default.Notifications, Routes.MESSAGES, Perm.MESSAGE_QUERY),
     HomeEntry("我的待办", "按单据归集的任务", Icons.Default.Checklist, Routes.TODOS, Perm.TODO_QUERY)
 )
 
 private val ROLE_ENTRIES = listOf(
     HomeEntry("待接调试单", "查看本人收到的调试派单", Icons.Default.Checklist, Routes.DEBUG_INBOX, Perm.DEBUG_QUERY, Roles.DEBUGGER),
     HomeEntry("我的调试", "跟进调试、返工及送检", Icons.Default.Build, Routes.DEBUG_ASSIGNED, Perm.DEBUG_QUERY, Roles.DEBUGGER),
-    HomeEntry("调试统计", "查看本人调试工单与工时", Icons.Default.FactCheck, Routes.statistics("DEBUG"), Perm.DEBUG_QUERY, Roles.DEBUGGER),
+    HomeEntry("调试统计", "查看本人调试工单与工时", Icons.AutoMirrored.Filled.FactCheck, Routes.statistics("DEBUG"), Perm.DEBUG_QUERY, Roles.DEBUGGER),
     HomeEntry("待接维修单", "查看本人收到的维修派单", Icons.Default.Checklist, Routes.REPAIR_INBOX, Perm.REPAIR_QUERY, Roles.REPAIRER),
     HomeEntry("我的维修", "跟进维修、协作和验收", Icons.Default.Handyman, Routes.REPAIR_ASSIGNED, Perm.REPAIR_QUERY, Roles.REPAIRER),
     HomeEntry("我的采购", "查看本人申请和领用状态", Icons.Default.ShoppingCart, Routes.PURCHASE_LIST, Perm.PURCHASE_QUERY, Roles.REPAIRER),
-    HomeEntry("维修统计", "查看本人维修工单与工时", Icons.Default.FactCheck, Routes.statistics("REPAIR"), Perm.REPAIR_QUERY, Roles.REPAIRER),
+    HomeEntry("维修统计", "查看本人维修工单与工时", Icons.AutoMirrored.Filled.FactCheck, Routes.statistics("REPAIR"), Perm.REPAIR_QUERY, Roles.REPAIRER),
     HomeEntry("待审批采购", "审批本车间提交的采购申请", Icons.Default.Checklist, Routes.PURCHASE_APPROVALS, Perm.PURCHASE_QUERY, Roles.REPAIR_SUPERVISOR),
     HomeEntry("采购跟进", "登记采购、到货并跟进领用", Icons.Default.ShoppingCart, Routes.PURCHASE_FOLLOW, Perm.PURCHASE_QUERY, Roles.REPAIR_SUPERVISOR),
-    HomeEntry("维修统计", "查看本车间维修工单与工时", Icons.Default.FactCheck, Routes.statistics("REPAIR"), Perm.REPAIR_QUERY, Roles.REPAIR_SUPERVISOR),
-    HomeEntry("待检验池", "领取与判定", Icons.Default.FactCheck, Routes.INSPECTION_POOL, Perm.DEBUG_INSPECTION_POOL, Roles.INSPECTOR),
+    HomeEntry("维修统计", "查看本车间维修工单与工时", Icons.AutoMirrored.Filled.FactCheck, Routes.statistics("REPAIR"), Perm.REPAIR_QUERY, Roles.REPAIR_SUPERVISOR),
+    HomeEntry("待检验池", "领取与判定", Icons.AutoMirrored.Filled.FactCheck, Routes.INSPECTION_POOL, Perm.DEBUG_INSPECTION_POOL, Roles.INSPECTOR),
     HomeEntry("检验记录", "查询本人历史检验判定", Icons.Default.Checklist, Routes.INSPECTION_HISTORY, Perm.DEBUG_QUERY, Roles.INSPECTOR)
 )
 
@@ -92,17 +96,20 @@ internal fun workbenchTitle(user: UserVo?): String =
 
 private fun visibleEntries(user: UserVo?): List<HomeEntry> {
     if (user == null) return emptyList()
-    return (ROLE_ENTRIES + ALL_ENTRIES).filter { entry ->
+    val management = if (user.canMonitor()) listOf(
+        HomeEntry("领导管理", "人员状态、异常工单与流程规则", Icons.Default.Dashboard, Routes.MONITOR, Perm.WORKFLOW_MONITOR)
+    ) else emptyList()
+    return (management + ROLE_ENTRIES + ALL_ENTRIES).filter { entry ->
         user.hasPermission(entry.permission) && (entry.role == null || user.hasRole(entry.role))
     }.distinctBy { it.route }
 }
 
+/** 通用首页保留不同身份的授权入口和本人待处理数量。 */
 @Composable
 fun HomeScreen(
     receiptCount: Long,
     viewModel: HomeViewModel,
     onNavigate: (String) -> Unit,
-    onProfile: () -> Unit,
     bottomBar: @Composable () -> Unit = {}
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -113,12 +120,7 @@ fun HomeScreen(
         topBar = {
             GigTopBar(
                 title = workbenchTitle(state.user),
-                onRefresh = viewModel::refresh,
-                actions = {
-                    IconButton(onClick = onProfile) {
-                        Icon(Icons.Default.AccountCircle, contentDescription = "当前身份")
-                    }
-                }
+                onRefresh = viewModel::refresh
             )
         },
         bottomBar = bottomBar
@@ -128,34 +130,29 @@ fun HomeScreen(
                 .padding(padding)
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(14.dp),
+                .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             IdentityCard(state.user)
             PendingReceipts(receiptCount, onNavigate)
 
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (state.user?.hasPermission(Perm.MESSAGE_QUERY) == true) StatTile(
-                    label = "未读消息",
-                    value = state.unreadMessages.toString(),
-                    tone = if (state.unreadMessages > 0) Tone.WARNING else Tone.NEUTRAL,
-                    onClick = { onNavigate(Routes.MESSAGES) },
-                    modifier = Modifier.weight(1f)
-                )
-                if (state.user?.hasPermission(Perm.TODO_QUERY) == true) StatTile(
-                    label = "待办",
-                    value = state.pendingTodos.toString(),
-                    tone = if (state.pendingTodos > 0) Tone.INFO else Tone.NEUTRAL,
-                    onClick = { onNavigate(Routes.TODOS) },
-                    modifier = Modifier.weight(1f)
-                )
-                StatTile(
-                    label = "待同步照片",
-                    value = state.pendingPhotos.toString(),
-                    tone = if (state.pendingPhotos > 0) Tone.DANGER else Tone.NEUTRAL,
-                    onClick = { onNavigate(Routes.PENDING_PHOTOS) },
-                    modifier = Modifier.weight(1f)
-                )
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    if (state.user?.hasPermission(Perm.MESSAGE_QUERY) == true) {
+                        WorkbenchMetric("未读消息", state.unreadMessages, "条", Modifier.weight(1f)) { onNavigate(Routes.MESSAGES) }
+                        VerticalDivider(Modifier.height(66.dp))
+                    }
+                    if (state.user?.hasPermission(Perm.TODO_QUERY) == true) {
+                        WorkbenchMetric("待办", state.pendingTodos, "项", Modifier.weight(1f)) { onNavigate(Routes.TODOS) }
+                        VerticalDivider(Modifier.height(66.dp))
+                    }
+                    WorkbenchMetric("待同步照片", state.pendingPhotos.toLong(), "张", Modifier.weight(1f)) {
+                        onNavigate(Routes.PENDING_PHOTOS)
+                    }
+                }
             }
 
             if (state.error != null) {
@@ -217,45 +214,9 @@ private fun IdentityCard(user: UserVo?) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         } else {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 user.roles.forEach { role -> StatusChip(text = role, tone = Tone.INFO) }
             }
-        }
-    }
-}
-
-@Composable
-private fun StatTile(
-    label: String,
-    value: String,
-    tone: Tone,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        modifier = modifier.clickable(onClick = onClick),
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 1.dp
-    ) {
-        Column(
-            modifier = Modifier.padding(vertical = 12.dp, horizontal = 10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text(
-                text = value,
-                style = MaterialTheme.typography.titleLarge,
-                color = when (tone) {
-                    Tone.NEUTRAL -> MaterialTheme.colorScheme.onSurface
-                    else -> MaterialTheme.colorScheme.primary
-                }
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
         }
     }
 }
@@ -272,7 +233,7 @@ private fun EntryTile(
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 1.dp
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Icon(

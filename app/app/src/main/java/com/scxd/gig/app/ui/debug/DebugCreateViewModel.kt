@@ -5,7 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.scxd.gig.app.core.constant.Perm
 import com.scxd.gig.app.core.constant.Roles
 import com.scxd.gig.app.core.session.SessionStore
-import com.scxd.gig.app.core.util.Ids
+import com.scxd.gig.app.core.util.PendingRequestIds
 import com.scxd.gig.app.data.model.DebugCreateRequest
 import com.scxd.gig.app.data.model.DebugDispatchRequest
 import com.scxd.gig.app.data.model.MachineDto
@@ -108,7 +108,7 @@ class DebugCreateViewModel(
     val state: StateFlow<UiState> = _state.asStateFlow()
 
     /** 同样的提交内容重试时沿用原 requestId。字段修改后视为一次新的业务请求。 */
-    private var pendingRequest: Pair<Any, String>? = null
+    private val pending = PendingRequestIds<Any>()
 
     init {
         loadCatalog()
@@ -237,7 +237,7 @@ class DebugCreateViewModel(
                     assignType = mode.name,
                     assigneeId = current.assigneeId.takeIf { mode == DebugDispatchMode.DESIGNATED }
                 )
-                debugRepository.dispatch(request.copy(requestId = requestIdFor(request)))
+                debugRepository.dispatch(request.copy(requestId = pending.forCommand(request)))
             } else {
                 val request = DebugCreateRequest(
                     requestId = "",
@@ -250,7 +250,7 @@ class DebugCreateViewModel(
                     expectedAt = current.expectedAt,
                     remark = remark
                 )
-                debugRepository.create(request.copy(requestId = requestIdFor(request)))
+                debugRepository.create(request.copy(requestId = pending.forCommand(request)))
             }
 
             response.fold(
@@ -259,7 +259,7 @@ class DebugCreateViewModel(
                     if (orderNo.isNullOrBlank()) {
                         submissionFailed("服务端未返回单号，请重试查看提交结果")
                     } else {
-                        pendingRequest = null
+                        pending.clear()
                         _state.update {
                             it.copy(
                                 submitting = false,
@@ -275,19 +275,13 @@ class DebugCreateViewModel(
         }
     }
 
-    private fun requestIdFor(request: Any): String {
-        val previous = pendingRequest
-        if (previous?.first == request) return previous.second
-        return Ids.requestId().also { pendingRequest = request to it }
-    }
-
     private fun submissionFailed(message: String) {
         _state.update { it.copy(submitting = false, message = message, messageTone = Tone.DANGER) }
     }
 
     /** 新表单沿用已加载的基础资料，重新确认本次工单的准备和派单选择。 */
     fun reset() {
-        pendingRequest = null
+        pending.clear()
         _state.update {
             initialState().copy(
                 loading = false,

@@ -18,6 +18,8 @@ import com.scxd.gig.app.core.util.PhotoFiles
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -55,6 +57,11 @@ class AttachmentRepository(
     data class LegacyPhoto(val record: PendingPhotoEntity, val destination: AttachmentUploadOwner)
 
     private val recoveryMutex = Mutex()
+    private val transfers = PhotoTransfers()
+    private val confirmations = MutableSharedFlow<PhotoConfirmation>()
+
+    /** 只在服务端确认后通知已打开的详情页。删除、文件丢失和切换账号均不属于确认。 */
+    internal val confirmedPhotos = confirmations.asSharedFlow()
 
     fun observeLegacyPhotos(): Flow<List<LegacyPhoto>> =
         sessionStore.legacyPhotoOwnerFlow.observeOwnedPhotos(emptyList()) { (owner, label) ->
@@ -310,6 +317,18 @@ class AttachmentRepository(
     }
 
     private suspend fun uploadRecord(
+        candidate: PendingPhotoEntity,
+        owner: AttachmentUploadOwner,
+        dao: PendingPhotoDao
+    ): SubmitOutcome = transfers.once(owner, candidate.clientRecordId) {
+        val outcome = sendRecord(candidate, owner, dao)
+        if (outcome is SubmitOutcome.Confirmed) {
+            confirmations.emit(PhotoConfirmation(owner, candidate.bizType, candidate.bizNo, candidate.clientRecordId))
+        }
+        outcome
+    }
+
+    private suspend fun sendRecord(
         candidate: PendingPhotoEntity,
         owner: AttachmentUploadOwner,
         dao: PendingPhotoDao

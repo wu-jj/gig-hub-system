@@ -1,9 +1,23 @@
 package com.scxd.gig.workflow.service;
 
+import com.scxd.gig.audit.entity.BizEvent;
+import com.scxd.gig.audit.enums.AuditBusinessType;
+import com.scxd.gig.audit.service.AuditService;
 import com.scxd.gig.exception.ServiceException;
+import com.scxd.gig.notification.command.NotifyCommand;
+import com.scxd.gig.notification.command.TodoCommand;
+import com.scxd.gig.notification.enums.TodoStatus;
+import com.scxd.gig.notification.enums.TodoType;
+import com.scxd.gig.notification.service.NotificationService;
 import com.scxd.gig.organization.entity.Workshop;
 import com.scxd.gig.organization.enums.AssetStatus;
 import com.scxd.gig.organization.repository.WorkshopRepository;
+import com.scxd.gig.repair.entity.RepairOrder;
+import com.scxd.gig.repair.enums.AssignType;
+import com.scxd.gig.repair.enums.RepairObjectType;
+import com.scxd.gig.repair.enums.RepairOrderStatus;
+import com.scxd.gig.repair.enums.RepairUrgency;
+import com.scxd.gig.repair.repository.RepairOrderRepository;
 import com.scxd.gig.security.authentication.role.domain.PermissionInfo;
 import com.scxd.gig.security.authentication.role.domain.RoleInfo;
 import com.scxd.gig.security.authentication.user.domain.UserInfo;
@@ -14,10 +28,14 @@ import com.scxd.gig.util.TimeUtil;
 import com.scxd.gig.workflow.dto.ShiftDTO;
 import com.scxd.gig.workflow.entity.EmployeeShiftSchedule;
 import com.scxd.gig.workflow.entity.ReportingLine;
+import com.scxd.gig.workflow.entity.WorkflowDeadline;
+import com.scxd.gig.workflow.entity.WorkflowRule;
+import com.scxd.gig.workflow.repository.DeadlineRepository;
 import com.scxd.gig.workflow.repository.ReportingLineRepository;
 import com.scxd.gig.workflow.repository.ShiftRepository;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -37,6 +55,120 @@ class RosterServiceTest {
     private final UserRepository users = mock(UserRepository.class);
     private final RosterService roster = new RosterService(shops, users, shifts, lines);
     private final LocalDateTime start = LocalDateTime.of(2026, 12, 12, 20, 0);
+
+    @Test
+    @DisplayName("跨年夜班由代班人承接，交班整点起只允许次日白班及对应值班主任")
+    void switchDutyAtNewYear() {
+        LocalDateTime night = LocalDateTime.of(2026, 12, 31, 20, 0);
+        LocalDateTime morning = night.plusHours(12);
+        EmployeeShiftSchedule first = duty(1L, night, "NIGHT", 2L);
+        first.setAttendanceStatus("LEAVE");
+        first.setSubstituteId(6L);
+        EmployeeShiftSchedule second = duty(2L, morning, "DAY", 7L);
+        Workshop workshop = shop(5L);
+        workshop.setFactoryId(3L);
+        when(shops.findById(5L)).thenReturn(Optional.of(workshop));
+        when(users.findById(2L)).thenReturn(Optional.of(person(BizRole.WORKSHOP_DIRECTOR, 3L)));
+        when(users.findById(7L)).thenReturn(Optional.of(person(BizRole.WORKSHOP_DIRECTOR, 3L)));
+        when(shifts.active(5L, morning.minusSeconds(1))).thenReturn(List.of(first));
+        when(shifts.active(5L, morning)).thenReturn(List.of(second));
+        when(shifts.future(4L, 5L, night)).thenReturn(List.of(first, second));
+        when(shifts.future(6L, 5L, night)).thenReturn(List.of(first));
+
+        assertThat(first.contains(morning.minusSeconds(1))).isTrue();
+        assertThat(first.contains(morning)).isFalse();
+        assertThat(second.contains(morning)).isTrue();
+        assertThat(roster.shiftFor(6L, 5L, night)).isSameAs(first);
+        assertThat(roster.shiftFor(4L, 5L, night)).isSameAs(second);
+        assertThatThrownBy(() -> roster.shiftFor(4L, 5L, night, 1L)).isInstanceOf(ServiceException.class);
+        assertThat(roster.dutyLeader(6L, 5L, morning.minusSeconds(1))).isEqualTo(2L);
+        assertThat(roster.dutyLeader(4L, 5L, morning)).isEqualTo(7L);
+    }
+
+    private EmployeeShiftSchedule duty(long id, LocalDateTime begin, String type, long leader) {
+        EmployeeShiftSchedule shift = new EmployeeShiftSchedule();
+        shift.setId(id);
+        shift.setEmployeeId(4L);
+        shift.setWorkshopId(5L);
+        shift.setShiftDate(begin.toLocalDate());
+        shift.setShiftType(type);
+        shift.setStartAt(begin);
+        shift.setEndAt(begin.plusHours(12));
+        shift.setAttendanceStatus("NORMAL");
+        shift.setDutyLeaderId(leader);
+        return shift;
+    }
+
+    @Test
+    @DisplayName("夜班验收跨零点逐级转主任、经理、厂长，顶层保留待办且重复扫描不重发")
+    void confirmationEscalatesThroughEligibleSuperiors() {
+        hierarchy(HandlerSelection.CONFIRM);
+        when(users.findById(2L)).thenReturn(Optional.of(person(BizRole.WORKSHOP_DIRECTOR, 3L, HandlerSelection.CONFIRM)));
+        when(users.findById(8L)).thenReturn(Optional.of(person(BizRole.PRODUCTION_MANAGER, 3L, HandlerSelection.CONFIRM)));
+        ReportingLine scope = line("DIRECT", 8L);
+        scope.setWorkshopId(5L);
+        when(lines.findByLeaderIdAndStatus(8L, "ENABLED")).thenReturn(List.of(scope));
+        LocalDateTime submitted = start.plusHours(3).plusMinutes(50);
+        when(shifts.active(5L, submitted)).thenReturn(List.of(duty(1L, start, "NIGHT", 2L)));
+        Long director = roster.confirmationLeader(4L, 5L, submitted);
+        assertThat(director).isEqualTo(2L);
+        RepairOrder order = RepairOrder.dispatched("R1", 3L, 5L, RepairObjectType.EQUIPMENT, 7L, "M01", "机床",
+                null, "机床", "M01", null, "异响", null, RepairUrgency.NORMAL, null, null,
+                AssignType.DESIGNATED, 4L, "主修", 2L, "主任", start);
+        order.transition(RepairOrderStatus.WAIT_CONFIRM, director, submitted);
+        RepairOrderRepository orders = mock(RepairOrderRepository.class);
+        when(orders.lockByRepairNo("R1")).thenReturn(Optional.of(order));
+        DeadlineRepository tasks = mock(DeadlineRepository.class);
+        WorkflowRuleService rules = mock(WorkflowRuleService.class);
+        WorkflowRule rule = WorkflowRule.defaults(5L);
+        rule.change(10, 15, 30, 20, 35, 15, 2L, start);
+        when(rules.effective(5L)).thenReturn(rule);
+        DeadlineService deadlines = new DeadlineService(tasks, shifts, rules);
+        AuditService audit = mock(AuditService.class);
+        when(audit.recordSystem(any())).thenReturn(mock(BizEvent.class));
+        NotificationService notifications = mock(NotificationService.class);
+        DeadlineExecutor executor = new DeadlineExecutor(tasks, deadlines, shifts, roster, orders,
+                null, null, users, null, null, audit, notifications);
+        List<WorkflowDeadline> chain = new ArrayList<>();
+        when(tasks.save(any(WorkflowDeadline.class))).thenAnswer(call -> {
+            WorkflowDeadline task = call.getArgument(0);
+            chain.add(task);
+            task.setId((long) chain.size());
+            return task;
+        });
+        deadlines.escalation("R1", 1L, true, director, 5L, submitted);
+        // 每次使用上一轮实际登记的任务，避免只验证预设的收件人和层级。
+        for (int index = 0; index < 3; index++) {
+            WorkflowDeadline task = chain.get(index);
+            LocalDateTime trigger = submitted.plusMinutes(20 + index * 35L);
+            assertThat(task.getTriggerAt()).isEqualTo(trigger);
+            assertThat(task.getRecipientId()).isEqualTo(order.getCurrentHandlerId());
+            assertThat(task.getEscalationLevel()).isEqualTo(index);
+            when(tasks.lockTask(task.getId())).thenReturn(Optional.of(task));
+            executor.execute(task.getId(), "R1", () -> trigger.minusSeconds(1));
+            assertThat(task.getStatus()).isEqualTo("PENDING");
+            executor.execute(task.getId(), "R1", () -> trigger);
+            executor.execute(task.getId(), "R1", () -> trigger.plusSeconds(1));
+            assertThat(task.getStatus()).isEqualTo("DONE");
+            assertThat(task.getExecutedAt()).isEqualTo(trigger);
+        }
+        assertThat(chain).extracting(WorkflowDeadline::getRecipientId).containsExactly(2L, 8L, 9L, 9L);
+        assertThat(chain).extracting(WorkflowDeadline::getEscalationLevel).containsExactly(0, 1, 2, 2);
+        assertThat(order.getEscalationLevel()).isEqualTo(2);
+        assertThat(order.getCurrentHandlerId()).isEqualTo(9L);
+        assertThat(order.getStatus()).isEqualTo(RepairOrderStatus.WAIT_CONFIRM);
+        verify(notifications).closeTodo(2L, TodoType.REPAIR_CONFIRM, "R1", TodoStatus.INVALID);
+        verify(notifications).closeTodo(8L, TodoType.REPAIR_CONFIRM, "R1", TodoStatus.INVALID);
+        verify(notifications, never()).closeTodo(eq(9L), any(), any(), any());
+        verify(notifications).openTodo(new TodoCommand(8L, TodoType.REPAIR_CONFIRM, AuditBusinessType.REPAIR, "R1"));
+        verify(notifications).openTodo(new TodoCommand(9L, TodoType.REPAIR_CONFIRM, AuditBusinessType.REPAIR, "R1"));
+        ArgumentCaptor<NotifyCommand> messages = ArgumentCaptor.forClass(NotifyCommand.class);
+        verify(notifications, times(3)).notify(messages.capture());
+        assertThat(messages.getAllValues()).extracting(NotifyCommand::recipientIds)
+                .containsExactly(List.of(8L), List.of(9L), List.of(9L));
+        assertThat(messages.getValue().title()).isEqualTo("处理已超时，仍待本人办理");
+        verify(audit, times(3)).recordSystem(any());
+    }
 
     @Test
     @DisplayName("代班人可接夜班，原员工和其他员工不得冒用此排班")
