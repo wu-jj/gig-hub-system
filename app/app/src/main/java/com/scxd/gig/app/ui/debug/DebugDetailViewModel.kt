@@ -5,10 +5,8 @@ import androidx.lifecycle.viewModelScope
 import com.scxd.gig.app.core.constant.Perm
 import com.scxd.gig.app.core.network.ApiException
 import com.scxd.gig.app.core.session.SessionStore
-import com.scxd.gig.app.core.util.Ids
-import com.scxd.gig.app.core.util.TimeUtil
+import com.scxd.gig.app.core.util.PendingRequestIds
 import com.scxd.gig.app.data.local.PendingPhotoEntity
-import com.scxd.gig.app.data.model.AttachmentDto
 import com.scxd.gig.app.data.model.DebugAcceptRequest
 import com.scxd.gig.app.data.model.DebugActionResult
 import com.scxd.gig.app.data.model.DebugClaimRequest
@@ -18,27 +16,26 @@ import com.scxd.gig.app.data.model.DebugFeedbackRequest
 import com.scxd.gig.app.data.model.DebugInspectRequest
 import com.scxd.gig.app.data.model.DebugOrderDetailDto
 import com.scxd.gig.app.data.model.DebugOrderDto
-import com.scxd.gig.app.data.model.DebugPublishRequest
-import com.scxd.gig.app.data.model.DebugReissueRequest
 import com.scxd.gig.app.data.model.DebugSubmitRequest
 import com.scxd.gig.app.data.model.DebugVoidRequest
 import com.scxd.gig.app.data.model.UserAccountDto
 import com.scxd.gig.app.data.model.UserVo
 import com.scxd.gig.app.data.repository.AttachmentRepository
 import com.scxd.gig.app.data.repository.DebugRepository
+import com.scxd.gig.app.ui.common.CaptureRequest
+import com.scxd.gig.app.ui.common.DetailPhotoPage
+import com.scxd.gig.app.ui.common.DetailPhotoSync
 import com.scxd.gig.app.ui.common.Tone
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import java.io.File
 
 /**
  * 调试单详情与全部现场动作。
  *
- * 幂等：同一意图重试复用同一个 requestId，key 由动作 + 单号 + 版本组成；
- * 版本变了说明单据已被改动，旧 requestId 不再适用，直接换新。
+ * 将尚未填入请求标识的完整命令作为重试依据，改动检验结论、尺寸或派发人后须使用新标识。
  */
 class DebugDetailViewModel(
     private val orderNo: String,
@@ -48,45 +45,53 @@ class DebugDetailViewModel(
 ) : ViewModel() {
 
     data class UiState(
-        val loading: Boolean = true,
+        override val loading: Boolean = true,
         val error: String? = null,
         val detail: DebugOrderDetailDto? = null,
-        val pendingPhotos: List<PendingPhotoEntity> = emptyList(),
+        override val pendingPhotos: List<PendingPhotoEntity> = emptyList(),
         val candidates: List<UserAccountDto> = emptyList(),
-        val submitting: Boolean = false,
-        val uploading: Boolean = false,
-        val message: String? = null,
-        val messageTone: Tone = Tone.INFO,
+        override val submitting: Boolean = false,
+        override val uploading: Boolean = false,
+        override val message: String? = null,
+        override val messageTone: Tone = Tone.INFO,
         /** 当前登录身份。放进状态而不是现取会话，保证界面判断与发起请求的是同一个账号。 */
         val user: UserVo? = null
-    ) {
+    ) : DetailPhotoPage<UiState> {
+        override fun updatePhotos(records: List<PendingPhotoEntity>, busy: Boolean, text: String?, tone: Tone) =
+            copy(pendingPhotos = records, uploading = busy, message = text, messageTone = tone)
+
         val order: DebugOrderDto? get() = detail?.order
     }
 
     private val _state = MutableStateFlow(UiState(user = sessionStore.user))
     val state: StateFlow<UiState> = _state.asStateFlow()
 
-    private val requestIds = mutableMapOf<String, String>()
+    private val requestIds = PendingRequestIds<Any>()
+
+    private var generation = 0
+    private val photos = DetailPhotoSync(viewModelScope, _state, attachmentRepository, sessionStore,
+        BIZ_TYPE, orderNo, ::load)
 
     init {
-        viewModelScope.launch {
-            attachmentRepository.observePending(BIZ_TYPE, orderNo).collect { records ->
-                _state.update { it.copy(pendingPhotos = records) }
-            }
-        }
         load()
     }
 
-    fun refresh() = load()
+    fun refresh() {
+        if (!_state.value.submitting && !_state.value.uploading) load()
+    }
 
     fun consumeMessage() {
         _state.update { it.copy(message = null) }
     }
 
     private fun load() {
+        photos.loadingStarted()
+        val token = ++generation
+        _state.update { it.copy(loading = true, error = null) }
         viewModelScope.launch {
-            _state.update { it.copy(loading = it.detail == null, error = null) }
-            repository.detail(orderNo)
+            val response = repository.detail(orderNo)
+            if (token != generation) return@launch
+            response
                 .onSuccess { detail ->
                     _state.update { it.copy(loading = false, detail = detail, error = null) }
                 }
@@ -112,61 +117,12 @@ class DebugDetailViewModel(
         }
     }
 
-    // ------------------------------------------------------------------
-    // 照片
-    // ------------------------------------------------------------------
+    /** 上传与重试沿用拍摄时的业务标识，只有服务器确认后才回读原单。 */
+    fun uploadPhoto(path: String, capture: CaptureRequest) = photos.upload(path, capture)
 
-    fun uploadPhoto(
-        path: String,
-        stage: String,
-        machineCode: String? = null,
-        relatedOriginalNo: String? = null,
-        supplementReason: String? = null
-    ) {
-        val order = _state.value.order ?: return
-        if (_state.value.uploading) return
+    fun retryPending(record: PendingPhotoEntity) = photos.retry(record)
 
-        viewModelScope.launch {
-            _state.update { it.copy(uploading = true, message = null) }
-            val draft = AttachmentRepository.PhotoDraft(
-                bizType = BIZ_TYPE,
-                bizNo = orderNo,
-                stage = stage,
-                roundNo = order.currentRoundNo,
-                dispatchNo = order.currentDispatchNo,
-                machineCode = machineCode,
-                shotAt = TimeUtil.nowIso(),
-                relatedOriginalNo = relatedOriginalNo,
-                supplementReason = supplementReason,
-                file = File(path)
-            )
-            val outcome = attachmentRepository.submit(draft)
-            val confirmed = outcome is AttachmentRepository.SubmitOutcome.Confirmed
-            val (text, tone) = when (outcome) {
-                is AttachmentRepository.SubmitOutcome.Confirmed ->
-                    "照片已上传并经服务端确认" to Tone.SUCCESS
-
-                is AttachmentRepository.SubmitOutcome.Queued ->
-                    "网络不可用，照片已暂存本机待同步" to Tone.WARNING
-
-                is AttachmentRepository.SubmitOutcome.Rejected ->
-                    "照片被服务端拒绝：${outcome.message}" to Tone.DANGER
-            }
-            _state.update { it.copy(uploading = false, message = text, messageTone = tone) }
-            if (confirmed) load()
-        }
-    }
-
-    fun retryPending(record: PendingPhotoEntity) {
-        viewModelScope.launch {
-            attachmentRepository.retry(record)
-            load()
-        }
-    }
-
-    fun discardPending(record: PendingPhotoEntity) {
-        viewModelScope.launch { attachmentRepository.discard(record) }
-    }
+    fun discardPending(record: PendingPhotoEntity) = photos.discard(record)
 
     // ------------------------------------------------------------------
     // 业务动作
@@ -175,11 +131,8 @@ class DebugDetailViewModel(
     fun accept() = withOrder { order ->
         val dispatchNo = order.currentDispatchNo
             ?: return@withOrder fail("当前没有待接的派发批次")
-        act("accept", order) { id ->
-            repository.accept(
-                DebugAcceptRequest(id, orderNo, dispatchNo, order.businessVersion!!)
-            )
-        }
+        val request = DebugAcceptRequest("", orderNo, dispatchNo, order.businessVersion!!)
+        act(request) { id -> repository.accept(request.copy(requestId = id)) }
     }
 
     fun feedback(items: List<String>, description: String) = withOrder { order ->
@@ -187,19 +140,11 @@ class DebugDetailViewModel(
             ?: return@withOrder fail("当前没有派发批次")
         val roundNo = order.currentRoundNo
             ?: return@withOrder fail("当前没有进行中的轮次")
-        act("feedback", order) { id ->
-            repository.feedback(
-                DebugFeedbackRequest(
-                    requestId = id,
-                    orderNo = orderNo,
-                    dispatchNo = dispatchNo,
-                    roundNo = roundNo,
-                    businessVersion = order.businessVersion!!,
-                    items = items,
-                    description = description
-                )
-            )
-        }
+        val request = DebugFeedbackRequest(
+            requestId = "", orderNo = orderNo, dispatchNo = dispatchNo, roundNo = roundNo,
+            businessVersion = order.businessVersion!!, items = items.map { it.trim() }, description = description.trim()
+        )
+        act(request) { id -> repository.feedback(request.copy(requestId = id)) }
     }
 
     fun submitForInspection(description: String?) = withOrder { order ->
@@ -207,33 +152,21 @@ class DebugDetailViewModel(
             ?: return@withOrder fail("当前没有派发批次")
         val roundNo = order.currentRoundNo
             ?: return@withOrder fail("当前没有进行中的轮次")
-        act("submit", order) { id ->
-            repository.submit(
-                DebugSubmitRequest(
-                    requestId = id,
-                    orderNo = orderNo,
-                    dispatchNo = dispatchNo,
-                    roundNo = roundNo,
-                    businessVersion = order.businessVersion!!,
-                    description = description?.takeIf { it.isNotBlank() }
-                )
-            )
-        }
+        val detail = _state.value.detail ?: return@withOrder
+        val missing = missingDebugPhotos(detail)
+        if (missing.isNotEmpty()) return@withOrder fail("本轮还缺：${missing.joinToString("、")}")
+        val request = DebugSubmitRequest(
+            requestId = "", orderNo = orderNo, dispatchNo = dispatchNo, roundNo = roundNo,
+            businessVersion = order.businessVersion!!, description = description?.trim()?.ifEmpty { null }
+        )
+        act(request) { id -> repository.submit(request.copy(requestId = id)) }
     }
 
     fun claim() = withOrder { order ->
         val roundNo = order.currentRoundNo
             ?: return@withOrder fail("当前没有待检轮次")
-        act("claim", order) { id ->
-            repository.claim(
-                DebugClaimRequest(
-                    requestId = id,
-                    orderNo = orderNo,
-                    roundNo = roundNo,
-                    businessVersion = order.businessVersion!!
-                )
-            )
-        }
+        val request = DebugClaimRequest("", orderNo, roundNo, order.businessVersion!!)
+        act(request) { id -> repository.claim(request.copy(requestId = id)) }
     }
 
     fun inspect(
@@ -243,27 +176,18 @@ class DebugDetailViewModel(
     ) = withOrder { order ->
         val roundNo = order.currentRoundNo
             ?: return@withOrder fail("当前没有待检轮次")
-        act("inspect", order) { id ->
-            repository.inspect(
-                DebugInspectRequest(
-                    requestId = id,
-                    orderNo = orderNo,
-                    roundNo = roundNo,
-                    businessVersion = order.businessVersion!!,
-                    result = result,
-                    defects = defects,
-                    remark = remark?.takeIf { it.isNotBlank() }
-                )
-            )
-        }
+        val request = DebugInspectRequest(
+            requestId = "", orderNo = orderNo, roundNo = roundNo, businessVersion = order.businessVersion!!,
+            result = result.trim(),
+            defects = defects.map { DebugDefectRequest(it.dimensionName.trim(), it.standard.trim(), it.measured.trim()) },
+            remark = remark?.trim()?.ifEmpty { null }
+        )
+        act(request) { id -> repository.inspect(request.copy(requestId = id)) }
     }
 
     fun voidOrder(reason: String) = withOrder { order ->
-        act("void", order) { id ->
-            repository.voidOrder(
-                DebugVoidRequest(id, orderNo, order.businessVersion!!, reason)
-            )
-        }
+        val request = DebugVoidRequest("", orderNo, order.businessVersion!!, reason.trim())
+        act(request) { id -> repository.voidOrder(request.copy(requestId = id)) }
     }
 
     fun correction(
@@ -271,62 +195,24 @@ class DebugDetailViewModel(
         correctionType: String,
         reason: String
     ) = withOrder { order ->
-        act("correction", order) { id ->
-            repository.correction(
-                DebugCorrectionRequest(
-                    requestId = id,
-                    orderNo = orderNo,
-                    businessVersion = order.businessVersion!!,
-                    relatedRoundNo = relatedRoundNo,
-                    correctionType = correctionType,
-                    reason = reason
-                )
-            )
-        }
+        val request = DebugCorrectionRequest(
+            requestId = "", orderNo = orderNo, businessVersion = order.businessVersion!!,
+            relatedRoundNo = relatedRoundNo, correctionType = correctionType.trim(), reason = reason.trim()
+        )
+        act(request) { id -> repository.correction(request.copy(requestId = id)) }
     }
 
-    fun publish(
-        assignType: String,
-        assigneeId: Long?,
-        preparationDescription: String?,
-        remark: String?
-    ) = withOrder { order ->
-        act("publish", order) { id ->
-            repository.publish(
-                DebugPublishRequest(
-                    requestId = id,
-                    orderNo = orderNo,
-                    businessVersion = order.businessVersion!!,
-                    preparationDescription = preparationDescription?.takeIf { it.isNotBlank() },
-                    assignType = assignType,
-                    assigneeId = assigneeId,
-                    remark = remark?.takeIf { it.isNotBlank() }
-                )
-            )
-        }
+    /** 首次派发与原单重派都必须重新核实五项，避免绕过页面校验提交空准备记录。 */
+    internal fun publish(form: DebugDispatchForm) = withOrder { order ->
+        val request = form.publishRequest(orderNo, order.businessVersion!!)
+            ?: return@withOrder fail("请逐项确认五项准备工作")
+        act(request) { id -> repository.publish(request.copy(requestId = id)) }
     }
 
-    fun reissue(
-        feedbackNo: String,
-        assignType: String,
-        assigneeId: Long?,
-        resolutionDescription: String,
-        remark: String?
-    ) = withOrder { order ->
-        act("reissue", order) { id ->
-            repository.reissue(
-                DebugReissueRequest(
-                    requestId = id,
-                    orderNo = orderNo,
-                    businessVersion = order.businessVersion!!,
-                    feedbackNo = feedbackNo,
-                    resolutionDescription = resolutionDescription,
-                    assignType = assignType,
-                    assigneeId = assigneeId,
-                    remark = remark?.takeIf { it.isNotBlank() }
-                )
-            )
-        }
+    internal fun reissue(feedbackNo: String, form: DebugDispatchForm) = withOrder { order ->
+        val request = form.reissueRequest(orderNo, order.businessVersion!!, feedbackNo)
+            ?: return@withOrder fail("请确认全部准备工作并填写反馈处理说明")
+        act(request) { id -> repository.reissue(request.copy(requestId = id)) }
     }
 
     // ------------------------------------------------------------------
@@ -347,28 +233,27 @@ class DebugDetailViewModel(
     }
 
     private fun act(
-        key: String,
-        order: DebugOrderDto,
+        request: Any,
         block: suspend (String) -> Result<DebugActionResult>
     ) {
-        if (_state.value.submitting) return
-        val idKey = "$key-$orderNo-${order.businessVersion}"
-
+        val current = _state.value
+        if (current.submitting || current.loading || current.uploading || current.error != null) return
+        _state.update { it.copy(submitting = true, message = null) }
         viewModelScope.launch {
-            _state.update { it.copy(submitting = true, message = null) }
-            val requestId = requestIds.getOrPut(idKey) { Ids.requestId() }
+            val requestId = requestIds.forCommand(request)
 
             block(requestId).fold(
                 onSuccess = {
-                    requestIds.remove(idKey)
+                    requestIds.clear()
                     _state.update {
                         it.copy(submitting = false, message = "操作成功", messageTone = Tone.SUCCESS)
                     }
                     load()
                 },
                 onFailure = { error ->
-                    // 版本冲突说明单据已被他人改动，重试同一 requestId 没有意义。
-                    if ((error as? ApiException)?.needsRefresh == true) requestIds.remove(idKey)
+                    // 冲突或收权后重新读取原单，弱网失败则保留本次重试标识。
+                    val refresh = error is ApiException && (error.needsRefresh || error.isForbidden)
+                    if (refresh) requestIds.clear()
                     _state.update {
                         it.copy(
                             submitting = false,
@@ -376,6 +261,7 @@ class DebugDetailViewModel(
                             messageTone = Tone.DANGER
                         )
                     }
+                    if (refresh) load()
                 }
             )
         }
@@ -384,18 +270,6 @@ class DebugDetailViewModel(
     private companion object {
         const val BIZ_TYPE = "DEBUG"
     }
-}
-
-/** 本轮还缺哪些必拍照片（只统计服务端已确认的）。 */
-fun missingDebugPhotos(attachments: List<AttachmentDto>, roundNo: Int?): List<String> {
-    val confirmed = attachments.filter { it.roundNo == roundNo }
-    val missing = mutableListOf<String>()
-    // 首轮要求工位照与产品照齐全；返工与纠错轮只要求本轮新增产品照。
-    if (roundNo == null || roundNo <= 1) {
-        if (confirmed.none { it.stage == STAGE_STATION }) missing += "工位照"
-    }
-    if (confirmed.none { it.stage == STAGE_PRODUCT }) missing += "产品完工照"
-    return missing
 }
 
 const val STAGE_STATION = "STATION"

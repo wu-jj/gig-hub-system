@@ -13,6 +13,7 @@ import com.scxd.gig.audit.service.AuditService;
 import com.scxd.gig.catalog.entity.ProcessInfo;
 import com.scxd.gig.catalog.entity.Product;
 import com.scxd.gig.catalog.repository.ProcessInfoRepository;
+import com.scxd.gig.catalog.repository.ProductProcessRepository;
 import com.scxd.gig.catalog.repository.ProductRepository;
 import com.scxd.gig.debug.command.DebugAcceptCommand;
 import com.scxd.gig.debug.command.DebugClaimCommand;
@@ -23,6 +24,7 @@ import com.scxd.gig.debug.command.DebugFeedbackCommand;
 import com.scxd.gig.debug.command.DebugInspectCommand;
 import com.scxd.gig.debug.command.DebugOrderCreateCommand;
 import com.scxd.gig.debug.command.DebugPublishCommand;
+import com.scxd.gig.debug.command.DebugReadyOrderCommand;
 import com.scxd.gig.debug.command.DebugReissueCommand;
 import com.scxd.gig.debug.command.DebugSubmitCommand;
 import com.scxd.gig.debug.command.DebugVoidCommand;
@@ -71,8 +73,10 @@ import com.scxd.gig.security.authentication.user.domain.UserInfo;
 import com.scxd.gig.security.authentication.user.dto.UserAccountDTO;
 import com.scxd.gig.security.authentication.user.infrastructure.UserRepository;
 import com.scxd.gig.security.authorization.BizRole;
+import com.scxd.gig.security.authorization.ClientType;
 import com.scxd.gig.security.authorization.CurrentOperatorService;
 import com.scxd.gig.security.authorization.OperatorContext;
+import com.scxd.gig.security.authorization.WorkOrderPermissions;
 import com.scxd.gig.sequence.SequenceService;
 import com.scxd.gig.util.JsonUtil;
 import com.scxd.gig.util.TimeUtil;
@@ -85,11 +89,15 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -115,6 +123,10 @@ public class DebugOrderService {
     private static final String ACTION_CREATE = "DEBUG_CREATE";
 
     private static final String ACTION_PUBLISH = "DEBUG_PUBLISH";
+
+    private static final String ACTION_CREATE_AND_PUBLISH = "DEBUG_CREATE_AND_PUBLISH";
+
+    private static final String READY_ITEMS = "机台清扫,机台可作业,刀具,夹具,其他物品";
 
     private static final String ACTION_REISSUE = "DEBUG_REISSUE";
 
@@ -160,6 +172,8 @@ public class DebugOrderService {
 
     private final ProcessInfoRepository processInfoRepository;
 
+    private final ProductProcessRepository productProcessRepository;
+
     private final UserRepository userRepository;
 
     private final AttachmentRepository attachmentRepository;
@@ -196,14 +210,10 @@ public class DebugOrderService {
         String items = joinItems(command.preparationItems(), "准备未完成时至少记录一项缺项");
         String description = requireText(command.preparationDescription(), "准备说明不能为空");
         LocalDateTime now = TimeUtil.now();
-        String orderNo = sequenceService.nextOrderNo();
-
-        DebugOrder order = DebugOrder.pendingPrep(orderNo, machine.getFactoryId(), machine.getWorkshopId(),
-                machine.getLineId(), machine.getId(), machine.getCode(), machine.getName(),
-                product.getId(), product.getModel(), process.getId(), process.getName(),
-                normalize(command.programDescription()), parseDateTime(command.expectedAt(), "期望完成时间"),
-                normalize(command.remark()), operator.userId());
+        DebugOrder order = newOrder(machine, product, process, command.programDescription(),
+                command.expectedAt(), command.remark(), operator.userId());
         DebugOrder saved = debugOrderRepository.save(order);
+        String orderNo = order.getOrderNo();
 
         BizEvent event = auditService.record(AuditCommand.builder()
                 .businessType(AuditBusinessType.DEBUG)
@@ -225,6 +235,54 @@ public class DebugOrderService {
         return DebugActionResult.of(saved, event.getOperationNo(), now);
     }
 
+    /**
+     * 创建五项准备已确认的新单并直接派发。待接单是首个持久化状态，准备记录只保存确认完成。
+     */
+    @Transactional
+    public DebugActionResult createReady(DebugReadyOrderCommand command) {
+        OperatorContext operator = currentOperatorService.current();
+        requireDirector(operator);
+        if (!ClientType.APP.name().equals(operator.clientType())
+                || !operator.hasPermissions(WorkOrderPermissions.CREATE_AND_PUBLISH_DEBUG)) {
+            throw new ForbiddenException("App 新单直接派发需要调试单创建和派发权限");
+        }
+        String requestId = requireText(command.requestId(), "请求标识不能为空");
+        String key = scopedRequestKey(operator, requestId);
+        return idempotencyService.executeReserved(key, ACTION_CREATE_AND_PUBLISH, operator, DebugActionResult.class, () -> {
+            Machine machine = requireMachine(command.machineId(), operator.workshopId());
+            Product product = requireProduct(command.productId());
+            ProcessInfo process = requireProcess(command.processId());
+            if (!productProcessRepository.existsByProductIdAndProcessId(product.getId(), process.getId())) {
+                throw new ServiceException("所选工序不属于该产品的可用工序");
+            }
+            Assignee assignee = resolveAssignee(command.assignType().name(), command.assigneeId(), operator.workshopId());
+            DebugOrder order = newOrder(machine, product, process, command.programDescription(),
+                    command.expectedAt(), command.remark(), operator.userId());
+            return publishFirstDispatch(order, assignee, READY_ITEMS, normalize(command.preparationDescription()),
+                    operator, requestId, true);
+        });
+    }
+
+    private DebugOrder newOrder(Machine machine, Product product, ProcessInfo process, String programDescription,
+                                String expectedAt, String remark, Long operatorId) {
+        LocalDateTime expectedTime = parseDateTime(expectedAt, "期望完成时间");
+        return DebugOrder.pendingPrep(sequenceService.nextOrderNo(), machine.getFactoryId(), machine.getWorkshopId(),
+                machine.getLineId(), machine.getId(), machine.getCode(), machine.getName(),
+                product.getId(), product.getModel(), process.getId(), process.getName(),
+                normalize(programDescription), expectedTime, normalize(remark), operatorId);
+    }
+
+    private String scopedRequestKey(OperatorContext operator, String requestId) {
+        // 幂等结果按操作账号与原车间隔离。固定长度的摘要适配现有请求键字段。
+        String scopedId = operator.userId() + ":" + operator.workshopId() + ":" + requestId;
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(scopedId.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest);
+        } catch (NoSuchAlgorithmException exception) {
+            throw new IllegalStateException("无法生成新单派发请求标识", exception);
+        }
+    }
+
     // ------------------------------------------------------------------
     // 确认准备完成并派发
     // ------------------------------------------------------------------
@@ -236,13 +294,19 @@ public class DebugOrderService {
     public DebugActionResult publish(DebugPublishCommand command) {
         OperatorContext operator = currentOperatorService.current();
         requireDirector(operator);
-        return idempotencyService.execute(command.requestId(), ACTION_PUBLISH, DebugActionResult.class,
-                () -> doPublish(command, operator));
-    }
-
-    private DebugActionResult doPublish(DebugPublishCommand command, OperatorContext operator) {
         DebugOrder order = requireOrder(command.orderNo());
         requireWorkshopScope(operator, order);
+        // 保留既有请求键和动作标识，使旧版已完成发布的请求继续回放原始结果。
+        String requestId = requireText(command.requestId(), "请求标识不能为空");
+        DebugActionResult result = idempotencyService.executeReserved(requestId, ACTION_PUBLISH, operator,
+                DebugActionResult.class, () -> doPublish(command, operator, order));
+        if (!order.getOrderNo().equals(result.orderNo())) {
+            throw new BusinessConflictException("该请求标识已用于其他调试单");
+        }
+        return result;
+    }
+
+    private DebugActionResult doPublish(DebugPublishCommand command, OperatorContext operator, DebugOrder order) {
         requireVersion(order, command.businessVersion());
         if (DebugOrderStatus.PENDING_PREP != order.getStatus()) {
             throw new BusinessConflictException("当前状态不允许确认准备并派发");
@@ -257,26 +321,33 @@ public class DebugOrderService {
         Assignee assignee = resolveAssignee(command.assignType(), command.assigneeId(), order.getWorkshopId());
         String items = joinItems(command.preparationItems(), "请确认本次准备项目");
         String description = normalize(command.preparationDescription());
-        String previousState = order.getStatus().name();
+        return publishFirstDispatch(order, assignee, items, description, operator, command.requestId(), false);
+    }
+
+    /** 既有待准备单和已齐备新单共用首次派发批次、轮次和通知逻辑。 */
+    private DebugActionResult publishFirstDispatch(DebugOrder order, Assignee assignee, String items, String description,
+                                                   OperatorContext operator, String requestId, boolean newOrder) {
+        String previousState = newOrder ? null : order.getStatus().name();
         LocalDateTime now = TimeUtil.now();
         int dispatchNo = order.getCurrentDispatchNo() + 1;
 
         order.confirmPreparation(PreparationStatus.COMPLETED);
         order.dispatch(dispatchNo, assignee.user().getId(), userSnapshot(assignee.user()), now);
         order.touch(operator.userId(), now);
-        DebugOrder saved = debugOrderRepository.save(order);
+        // 两个不同请求同时发布同一待准备单时，先校验主单乐观锁，再写派发历史。
+        DebugOrder saved = newOrder ? debugOrderRepository.save(order) : debugOrderRepository.saveAndFlush(order);
 
         BizEvent event = auditService.record(AuditCommand.builder()
                 .businessType(AuditBusinessType.DEBUG)
                 .businessNo(order.getOrderNo())
-                .action("PUBLISH")
+                .action(newOrder ? "CREATE_AND_PUBLISH" : "PUBLISH")
                 .previousState(previousState)
                 .nextState(saved.getStatus().name())
                 .detail(JsonUtil.writeAsString(Map.of(
                         "dispatchNo", dispatchNo,
                         "assignType", assignee.assignType().name(),
                         "assigneeId", assignee.user().getId())))
-                .requestId(command.requestId())
+                .requestId(requestId)
                 .occurredAt(now)
                 .build());
 
@@ -288,7 +359,9 @@ public class DebugOrderService {
         ensureRound(order.getOrderNo(), saved.getCurrentRoundNo(), dispatchNo, RoundReasonType.FIRST,
                 null, null, null, event.getOperationNo());
 
-        notificationService.closeTodos(TodoType.DEBUG_PREP, order.getOrderNo(), TodoStatus.DONE);
+        if (!newOrder) {
+            notificationService.closeTodos(TodoType.DEBUG_PREP, order.getOrderNo(), TodoStatus.DONE);
+        }
         notifyDispatch(event.getOperationNo(), saved, assignee.user().getId(), dispatchNo);
 
         return DebugActionResult.of(saved, event.getOperationNo(), now);
@@ -902,8 +975,7 @@ public class DebugOrderService {
         OperatorContext operator = currentOperatorService.current();
         Long workshopId = resolveReadWorkshop(operator);
         Long assigneeId = resolveForcedAssignee(operator);
-        // Spring Data JPA 的 Criteria 路径不支持 nullsLast()/nullsFirst()，会抛 UnsupportedOperationException；
-        // MySQL 的 ORDER BY ... DESC 天然把 NULL 排在末尾，与 nullsLast() 语义一致。
+        // MySQL 降序将未派发单据排在末尾，沿用数据库顺序以兼容 Criteria 分页。
         Sort sort = Sort.by(Sort.Order.desc("firstDispatchedAt"), Sort.Order.desc("id"));
         return debugOrderRepository
                 .findAll(debugOrderRepository.toSpecification(workshopId, assigneeId, request.body()),

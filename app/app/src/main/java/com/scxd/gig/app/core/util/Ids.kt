@@ -17,3 +17,16 @@ object Ids {
     /** 本地照片记录号，重传保持不变。 */
     fun clientRecordId(): String = "PH-" + UUID.randomUUID().toString().replace("-", "").take(30)
 }
+
+/**
+ * 同一页面内按完整业务参数保存未确认结果的请求号。
+ * 传入的命令不含随机请求号，弱网重试沿用原号，修改明细或审批意见后独立提交。
+ * 只在主线程使用，提交成功或业务版本失效时清空，不落盘。
+ */
+internal class PendingRequestIds<T : Any> {
+    private val ids = mutableMapOf<T, String>()
+
+    fun forCommand(command: T): String = ids.getOrPut(command) { Ids.requestId() }
+
+    fun clear() = ids.clear()
+}

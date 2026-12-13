@@ -37,3 +37,12 @@ export function repairOrderDetail(repairNo) {
 export function repairCandidates() {
   return http.get('/repair/order/candidates')
 }
+
+// 工单协调只选择当前工单允许的维修员。跨车间增援须经审批后才能接单。
+export function repairCollaborators(repairNo, crossWorkshop) {
+  return http.get('/repair/workflow/candidates', { params: { repairNo, crossWorkshop } })
+}
+
+export function repairAction(command) {
+  return http.post('/repair/workflow/action', command)
+}

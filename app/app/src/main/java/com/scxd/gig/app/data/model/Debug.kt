@@ -134,6 +134,7 @@ data class DebugDefectDto(
 /** 本车间待检池条目。 */
 @Serializable
 data class InspectionPoolDto(
+    val dispatchDate: String? = null,
     val orderNo: String? = null,
     val roundNo: Int? = null,
     val dispatchNo: Int? = null,

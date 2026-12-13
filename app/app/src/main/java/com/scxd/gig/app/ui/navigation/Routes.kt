@@ -12,6 +12,7 @@ object Routes {
 
     const val LOGIN = "login"
     const val HOME = "home"
+    const val MONITOR = "workflow/monitor"
     const val PROFILE = "profile"
     const val MESSAGES = "messages"
     const val TODOS = "todos"
@@ -24,6 +25,18 @@ object Routes {
     fun debugDetail(orderNo: String): String = "debug/detail/${Uri.encode(orderNo)}"
 
     const val INSPECTION_POOL = "inspection/pool"
+    const val INSPECTION_HISTORY = "inspection/history"
+    const val DEBUG_INBOX = "debug/inbox"
+    const val DEBUG_ASSIGNED = "debug/assigned"
+    const val REPAIR_INBOX = "repair/inbox"
+    const val REPAIR_ASSIGNED = "repair/assigned"
+    const val PURCHASE_APPROVALS = "purchase/approvals"
+    const val PURCHASE_FOLLOW = "purchase/follow"
+    const val DIRECTOR_TODOS = "todos/director"
+    // 主任与调试员共用统计页，主任可在页面内切换维修。
+    const val DIRECTOR_STATISTICS = "statistics/DEBUG"
+    const val STATISTICS_PATTERN = "statistics/{type}"
+    fun statistics(type: String): String = "statistics/$type"
 
     // 维修线
     const val REPAIR_LIST = "repair/list"

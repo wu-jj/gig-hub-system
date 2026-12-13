@@ -17,6 +17,9 @@ public class UserVo {
     private String displayName;
     private Long factoryId;
     private Long workshopId;
+    /** 仅为本人已绑定组织的展示名称，不赋予组织资料查询权限。 */
+    private String factoryName;
+    private String workshopName;
     private String clientScope;
     private List<String> roles;
     private List<Long> permissionCodes;
@@ -48,6 +51,14 @@ public class UserVo {
 
     public Long getWorkshopId() {
         return workshopId;
+    }
+
+    public String getFactoryName() {
+        return factoryName;
+    }
+
+    public String getWorkshopName() {
+        return workshopName;
     }
 
     public String getClientScope() {

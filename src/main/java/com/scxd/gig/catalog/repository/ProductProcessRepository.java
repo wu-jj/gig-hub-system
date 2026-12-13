@@ -14,5 +14,7 @@ public interface ProductProcessRepository extends JpaRepository<ProductProcess, 
 
     List<ProductProcess> findByProductIdInOrderByProductIdAscProcessIdAsc(List<Long> productIds);
 
+    boolean existsByProductIdAndProcessId(Long productId, Long processId);
+
     void deleteByProductId(Long productId);
 }

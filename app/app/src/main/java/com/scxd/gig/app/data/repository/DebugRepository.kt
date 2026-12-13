@@ -8,6 +8,7 @@ import com.scxd.gig.app.data.model.DebugClaimRequest
 import com.scxd.gig.app.data.model.DebugCorrectionRequest
 import com.scxd.gig.app.data.model.DebugCreateRequest
 import com.scxd.gig.app.data.model.DebugDetailRequest
+import com.scxd.gig.app.data.model.DebugDispatchRequest
 import com.scxd.gig.app.data.model.DebugFeedbackRequest
 import com.scxd.gig.app.data.model.DebugInspectRequest
 import com.scxd.gig.app.data.model.DebugOrderDetailDto
@@ -17,6 +18,7 @@ import com.scxd.gig.app.data.model.DebugQueryBody
 import com.scxd.gig.app.data.model.DebugReissueRequest
 import com.scxd.gig.app.data.model.DebugSubmitRequest
 import com.scxd.gig.app.data.model.DebugVoidRequest
+import com.scxd.gig.app.data.model.InspectionHistoryDto
 import com.scxd.gig.app.data.model.InspectionPoolBody
 import com.scxd.gig.app.data.model.InspectionPoolDto
 import com.scxd.gig.app.data.model.PageQuery
@@ -32,6 +34,9 @@ import com.scxd.gig.app.data.model.UserAccountDto
 class DebugRepository(private val apiClient: ApiClient) {
 
     private val service get() = apiClient.service
+
+    suspend fun inspectionHistory(result: String?, page: Int, size: Int): Result<PageResult<InspectionHistoryDto>> =
+        apiData { service.inspectionHistory(result, page, size) }
 
     suspend fun query(body: DebugQueryBody, page: Int, size: Int): Result<PageResult<DebugOrderDto>> =
         apiData { service.debugQuery(PageQuery(body, page, size)) }
@@ -50,6 +55,9 @@ class DebugRepository(private val apiClient: ApiClient) {
 
     suspend fun create(request: DebugCreateRequest): Result<DebugActionResult> =
         apiData { service.debugCreate(request) }
+
+    suspend fun dispatch(request: DebugDispatchRequest): Result<DebugActionResult> =
+        apiData { service.debugDispatch(request) }
 
     suspend fun publish(request: DebugPublishRequest): Result<DebugActionResult> =
         apiData { service.debugPublish(request) }

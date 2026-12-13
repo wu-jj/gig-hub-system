@@ -18,7 +18,10 @@ data class UserVo(
     val clientScope: String? = null,
     val roles: List<String> = emptyList(),
     val permissionCodes: List<Long> = emptyList(),
-    val sessionTimeoutSeconds: Int? = null
+    val sessionTimeoutSeconds: Int? = null,
+    /** 本人组织名称只用于展示，旧版登录缓存或未绑定组织时为空。 */
+    val factoryName: String? = null,
+    val workshopName: String? = null
 ) {
     fun hasPermission(code: Long): Boolean = permissionCodes.contains(code)
 

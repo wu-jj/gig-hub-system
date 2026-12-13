@@ -69,7 +69,7 @@ fun PurchaseApplyScreen(
                         onClick = viewModel::submit,
                         enabled = state.canSubmit,
                         modifier = Modifier.fillMaxWidth()
-                    ) { Text(if (state.submitting) "提交中…" else "提交申请") }
+                    ) { Text(if (state.submitting) "提交中…" else "提交采购申请") }
                 }
             }
         }
@@ -79,7 +79,7 @@ fun PurchaseApplyScreen(
                 .padding(padding)
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(14.dp),
+                .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (state.message != null) {
@@ -97,15 +97,15 @@ fun PurchaseApplyScreen(
 
             SectionCard(title = "关联单据") {
                 Text(
-                    text = "维修单 $repairNo · 第 $roundNo 轮",
+                    text = "关联工单 $repairNo · 第 $roundNo 轮 · 可添加多条物品",
                     style = MaterialTheme.typography.bodyMedium
                 )
             }
 
             SectionCard(
-                title = "物品明细（${state.items.size}）",
+                title = "物品明细（${state.items.size} 项）",
                 trailing = {
-                    TextButton(onClick = viewModel::addItem) { Text("添加一行") }
+                    TextButton(onClick = viewModel::addItem) { Text("＋ 添加物品") }
                 }
             ) {
                 state.items.forEachIndexed { index, item ->
@@ -121,6 +121,8 @@ fun PurchaseApplyScreen(
             }
 
             SectionCard(title = "补充信息") {
+                Text("故障照选填，提交后可在待审批的采购申请中拍照补充。", style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(8.dp))
                 FormTextField(
                     value = state.remark,
                     onValueChange = viewModel::onRemarkChange,
@@ -148,7 +150,7 @@ private fun ItemEditor(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = "第 ${index + 1} 行",
+                text = "物品 ${index + 1}",
                 style = MaterialTheme.typography.titleSmall
             )
             if (canRemove) {

@@ -106,7 +106,7 @@
           <template #default="{ row }">{{ row.reworkCount ?? 0 }} / {{ row.correctionCount ?? 0 }}</template>
         </el-table-column>
         <el-table-column prop="assigneeSnapshot" label="被派调试员" min-width="160">
-          <template #default="{ row }">{{ row.assigneeSnapshot || '-' }}</template>
+          <template #default="{ row }">{{ personName(row.assigneeSnapshot) }}</template>
         </el-table-column>
         <el-table-column label="首次派单时间" width="170">
           <template #default="{ row }">{{ formatDateTime(row.firstDispatchedAt) }}</template>
@@ -239,7 +239,7 @@ import { listMachines } from '@/api/organization'
 import { listProcesses, listProducts } from '@/api/catalog'
 import { emptyPage } from '@/api/http'
 import { newRequestId } from '@/utils/request-id'
-import { debugGroupDate, formatDate, formatDateTime } from '@/utils/format'
+import { debugGroupDate, formatDate, formatDateTime, personName } from '@/utils/format'
 import StatusTag from '@/components/StatusTag.vue'
 
 const auth = useAuthStore()

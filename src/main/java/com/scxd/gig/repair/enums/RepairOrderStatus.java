@@ -16,8 +16,17 @@ public enum RepairOrderStatus {
      */
     WAIT_ACCEPT,
 
+    /** 本人已收到并承接，等待手动开工。 */
+    ACCEPTED,
+
+    /** 无法承接、超时未响应或申请协助，等待领导核实。 */
+    WAIT_COORDINATION,
+
+    /** 已释放原主修，等待重新安排。 */
+    WAIT_HANDOVER,
+
     /**
-     * 维修中：已接单或返工新轮已到岗
+     * 维修中：已明确开工
      */
     REPAIRING,
 

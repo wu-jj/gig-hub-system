@@ -1,3 +1,6 @@
+import java.net.URI
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -6,11 +9,23 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
-// 后端服务地址。模拟器访问本机用 10.0.2.2，真机改成局域网或域名地址。
-// 优先读 gradle 属性 -PgigApiBase，其次读环境变量 GIG_API_BASE，都缺省时按模拟器地址。
-val apiBase: String = (project.findProperty("gigApiBase") as String?)
-    ?: System.getenv("GIG_API_BASE")
-    ?: "http://10.0.2.2:8077/"
+// Android 构建只读取公开的 API 地址，不读取后端连接配置。
+val endpointsFile = rootProject.layout.projectDirectory.file("../src/main/resources/gig-endpoints.properties")
+val endpoints = Properties().apply {
+    providers.fileContents(endpointsFile).asText.get().reader().use { load(it) }
+}
+val configuredApiBase = (providers.gradleProperty("gigApiBase").orNull
+    ?: providers.environmentVariable("GIG_API_BASE").orNull
+    ?: endpoints.getProperty("gig.android.api-base-url")).orEmpty().trim()
+val apiUri = requireNotNull(runCatching { URI(configuredApiBase) }.getOrNull()) {
+    "Android API 地址格式无效"
+}
+require(apiUri.scheme in listOf("http", "https") && apiUri.host != null &&
+    (apiUri.port == -1 || apiUri.port in 1..65535) &&
+    apiUri.userInfo == null && apiUri.query == null && apiUri.fragment == null) {
+    "Android API 地址必须是完整的 HTTP(S) URL，且不能包含账号、查询参数或片段"
+}
+val apiBase = apiUri.toASCIIString().trimEnd('/') + "/"
 
 android {
     namespace = "com.scxd.gig.app"

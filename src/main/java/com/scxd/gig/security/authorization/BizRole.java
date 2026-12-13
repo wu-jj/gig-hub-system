@@ -11,7 +11,9 @@ public enum BizRole {
     REPAIR_SUPERVISOR(10002, "维修主管"),
     DEBUGGER(10003, "调试员"),
     INSPECTOR(10004, "检验员"),
-    REPAIRER(10005, "维修员");
+    REPAIRER(10005, "维修员"),
+    PRODUCTION_MANAGER(10006, "生产经理"),
+    FACTORY_DIRECTOR(10007, "厂长");
 
     private final int roleId;
     private final String roleName;

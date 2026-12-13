@@ -26,6 +26,8 @@ import com.scxd.gig.organization.enums.AssetStatus;
 import com.scxd.gig.organization.repository.FixtureAssetRepository;
 import com.scxd.gig.organization.repository.MachineRepository;
 import com.scxd.gig.repair.access.RepairPurchaseGuard;
+import com.scxd.gig.repair.access.RepairWorkflowAccess;
+import com.scxd.gig.purchase.repository.PurchaseOrderRepository;
 import com.scxd.gig.repair.command.RepairAcceptCommand;
 import com.scxd.gig.repair.command.RepairConfirmCommand;
 import com.scxd.gig.repair.command.RepairDetailCommand;
@@ -40,6 +42,7 @@ import com.scxd.gig.repair.dto.RepairOrderDetailDTO;
 import com.scxd.gig.repair.dto.RepairRoundDTO;
 import com.scxd.gig.repair.dto.RepairTimingDTO;
 import com.scxd.gig.repair.dto.RepairWaitRecordDTO;
+import com.scxd.gig.repair.entity.RepairException;
 import com.scxd.gig.repair.entity.RepairOrder;
 import com.scxd.gig.repair.entity.RepairRound;
 import com.scxd.gig.repair.entity.RepairWaitRecord;
@@ -71,13 +74,11 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
-import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -113,9 +114,19 @@ public class RepairOrderService {
 
     private final RepairOrderRepository repairOrderRepository;
 
+    private final RepairWorkflowAccess workflowAccess;
+
+    private final RepairWorkflowQueryService workflowQuery;
+
+    private final RepairLifecycleService lifecycle;
+
+    private final RepairExceptionService problems;
+
     private final RepairRoundRepository repairRoundRepository;
 
     private final RepairWaitRecordRepository repairWaitRecordRepository;
+
+    private final PurchaseOrderRepository purchaseOrderRepository;
 
     private final MachineRepository machineRepository;
 
@@ -153,7 +164,7 @@ public class RepairOrderService {
     public RepairActionResult create(RepairOrderCreateCommand command) {
         OperatorContext operator = currentOperatorService.current();
         requireDirector(operator);
-        return idempotencyService.execute(command.requestId(), ACTION_CREATE, RepairActionResult.class,
+        return idempotencyService.executeReserved(command.requestId().trim(), ACTION_CREATE, operator, RepairActionResult.class,
                 () -> doCreate(command, operator));
     }
 
@@ -173,12 +184,16 @@ public class RepairOrderService {
                 faultDescription, faultType, urgency, parseDateTime(command.expectedAt(), "期望修复时间"),
                 normalize(command.remark()), assignee.assignType(), assignee.user().getId(),
                 userSnapshot(assignee.user()), operator.userId(), operator.snapshot(), now);
-        RepairOrder saved = repairOrderRepository.save(order);
+        lifecycle.relate(order, command.relatedRepairNo(), true);
+        // 派工批次按业务单号关联，主单带版本号，等批次就绪后仅持久化一次。
+        lifecycle.dispatch(order, assignee.user(), command.scheduleId(), now);
+        RepairOrder saved = repairOrderRepository.saveAndFlush(order);
 
         BizEvent event = auditService.record(AuditCommand.builder()
                 .businessType(AuditBusinessType.REPAIR)
                 .businessNo(repairNo)
                 .action("CREATE")
+                .targetRecord(order.getRelatedRepairNo())
                 .nextState(saved.getStatus().name())
                 .reason(faultDescription)
                 .detail(JsonUtil.writeAsString(Map.of(
@@ -221,12 +236,12 @@ public class RepairOrderService {
     public RepairActionResult accept(RepairAcceptCommand command) {
         OperatorContext operator = currentOperatorService.current();
         requireRepairer(operator);
-        return idempotencyService.execute(command.requestId(), ACTION_ACCEPT, RepairActionResult.class,
+        return idempotencyService.executeReserved(command.requestId().trim(), ACTION_ACCEPT, operator, RepairActionResult.class,
                 () -> doAccept(command, operator));
     }
 
     private RepairActionResult doAccept(RepairAcceptCommand command, OperatorContext operator) {
-        RepairOrder order = requireOrder(command.repairNo());
+        RepairOrder order = lockOrder(command.repairNo());
         requireWorkshopScope(operator, order);
         requireVersion(order, command.businessVersion());
         if (RepairOrderStatus.WAIT_ACCEPT != order.getStatus()) {
@@ -236,9 +251,9 @@ public class RepairOrderService {
 
         String previousState = order.getStatus().name();
         LocalDateTime now = TimeUtil.now();
-        order.accept(now);
+        lifecycle.accept(order, operator.userId(), now);
         order.touch(operator.userId(), now);
-        RepairOrder saved = repairOrderRepository.save(order);
+        RepairOrder saved = repairOrderRepository.saveAndFlush(order);
 
         BizEvent event = auditService.record(AuditCommand.builder()
                 .businessType(AuditBusinessType.REPAIR)
@@ -250,8 +265,6 @@ public class RepairOrderService {
                 .requestId(command.requestId())
                 .occurredAt(now)
                 .build());
-
-        notificationService.closeTodo(operator.userId(), TodoType.REPAIR_ACCEPT, order.getRepairNo(), TodoStatus.DONE);
 
         return RepairActionResult.of(saved, event.getOperationNo(), now);
     }
@@ -268,12 +281,12 @@ public class RepairOrderService {
     public RepairActionResult requestConfirm(RepairRequestConfirmCommand command) {
         OperatorContext operator = currentOperatorService.current();
         requireRepairer(operator);
-        return idempotencyService.execute(command.requestId(), ACTION_REQUEST_CONFIRM, RepairActionResult.class,
+        return idempotencyService.executeReserved(command.requestId().trim(), ACTION_REQUEST_CONFIRM, operator, RepairActionResult.class,
                 () -> doRequestConfirm(command, operator));
     }
 
     private RepairActionResult doRequestConfirm(RepairRequestConfirmCommand command, OperatorContext operator) {
-        RepairOrder order = requireOrder(command.repairNo());
+        RepairOrder order = lockOrder(command.repairNo());
         requireWorkshopScope(operator, order);
         requireVersion(order, command.businessVersion());
         if (RepairOrderStatus.REPAIRING != order.getStatus()) {
@@ -297,9 +310,9 @@ public class RepairOrderService {
         LocalDateTime now = TimeUtil.now();
         round.requestConfirm(now);
         repairRoundRepository.save(round);
-        order.requestConfirm();
+        Long handlerId = lifecycle.requestConfirmation(order, operator.userId(), now);
         order.touch(operator.userId(), now);
-        RepairOrder saved = repairOrderRepository.save(order);
+        RepairOrder saved = repairOrderRepository.saveAndFlush(order);
 
         BizEvent event = auditService.record(AuditCommand.builder()
                 .businessType(AuditBusinessType.REPAIR)
@@ -313,7 +326,7 @@ public class RepairOrderService {
                 .occurredAt(now)
                 .build());
 
-        List<Long> directors = roleUserIds(order.getWorkshopId(), BizRole.WORKSHOP_DIRECTOR);
+        List<Long> directors = handlerId == null ? List.of() : List.of(handlerId);
         notificationService.notify(NotifyCommand.builder()
                 .eventNo(event.getOperationNo())
                 .recipientIds(directors)
@@ -342,14 +355,13 @@ public class RepairOrderService {
     @Transactional
     public RepairActionResult confirm(RepairConfirmCommand command) {
         OperatorContext operator = currentOperatorService.current();
-        requireDirector(operator);
-        return idempotencyService.execute(command.requestId(), ACTION_CONFIRM, RepairActionResult.class,
+        return idempotencyService.executeReserved(command.requestId().trim(), ACTION_CONFIRM, operator, RepairActionResult.class,
                 () -> doConfirm(command, operator));
     }
 
     private RepairActionResult doConfirm(RepairConfirmCommand command, OperatorContext operator) {
-        RepairOrder order = requireOrder(command.repairNo());
-        requireWorkshopScope(operator, order);
+        RepairOrder order = lockOrder(command.repairNo());
+        workflowAccess.requireManager(operator, order, 100204L);
         requireVersion(order, command.businessVersion());
         if (RepairOrderStatus.WAIT_CONFIRM != order.getStatus()) {
             throw new BusinessConflictException("当前状态不允许提交确认结论");
@@ -369,11 +381,13 @@ public class RepairOrderService {
 
         round.confirm(result, operator.userId(), operator.snapshot(), now, reason);
         repairRoundRepository.save(round);
+        RepairException handover = lifecycle.confirm(order, result == RepairConfirmResult.SUCCESS, operator.userId(), now);
 
         BizEvent event = auditService.record(AuditCommand.builder()
                 .businessType(AuditBusinessType.REPAIR)
                 .businessNo(order.getRepairNo())
                 .action("CONFIRM")
+                .nextState(order.getStatus().name())
                 .previousState(previousState)
                 .reason(reason)
                 .detail(JsonUtil.writeAsString(Map.of(
@@ -385,22 +399,24 @@ public class RepairOrderService {
 
         RepairOrder saved;
         if (RepairConfirmResult.SUCCESS == result) {
-            order.confirmSuccess(now);
             order.touch(operator.userId(), now);
-            saved = repairOrderRepository.save(order);
+            saved = repairOrderRepository.saveAndFlush(order);
             notificationService.closeTodos(TodoType.REPAIR_CONFIRM, order.getRepairNo(), TodoStatus.DONE);
             notifyConfirmResult(event.getOperationNo(), saved, round.getRoundNo(), result, reason);
             return RepairActionResult.of(saved, event.getOperationNo(), now);
         }
 
-        int nextRoundNo = order.getCurrentRoundNo() + 1;
-        order.confirmRework(nextRoundNo);
+        int nextRoundNo = order.getCurrentRoundNo();
         order.touch(operator.userId(), now);
-        saved = repairOrderRepository.save(order);
+        saved = repairOrderRepository.saveAndFlush(order);
         ensureRound(order.getRepairNo(), nextRoundNo, RepairRoundReasonType.REWORK, null, round.getRoundNo(),
                 event.getOperationNo());
         notificationService.closeTodos(TodoType.REPAIR_CONFIRM, order.getRepairNo(), TodoStatus.DONE);
-        notifyConfirmResult(event.getOperationNo(), saved, nextRoundNo, result, reason);
+        if (handover == null) {
+            notifyConfirmResult(event.getOperationNo(), saved, nextRoundNo, result, reason);
+        } else {
+            problems.notifyHandler(handover, saved, event.getOperationNo());
+        }
 
         return RepairActionResult.of(saved, event.getOperationNo(), now);
     }
@@ -416,14 +432,13 @@ public class RepairOrderService {
     @Transactional
     public RepairActionResult voidOrder(RepairVoidCommand command) {
         OperatorContext operator = currentOperatorService.current();
-        requireDirector(operator);
-        return idempotencyService.execute(command.requestId(), ACTION_VOID, RepairActionResult.class,
+        return idempotencyService.executeReserved(command.requestId().trim(), ACTION_VOID, operator, RepairActionResult.class,
                 () -> doVoid(command, operator));
     }
 
     private RepairActionResult doVoid(RepairVoidCommand command, OperatorContext operator) {
-        RepairOrder order = requireOrder(command.repairNo());
-        requireWorkshopScope(operator, order);
+        RepairOrder order = lockOrder(command.repairNo());
+        workflowAccess.requireManager(operator, order, 100205L);
         requireVersion(order, command.businessVersion());
         if (order.getStatus().isTerminal()) {
             throw new BusinessConflictException("终态单据不能作废");
@@ -433,14 +448,16 @@ public class RepairOrderService {
         String previousState = order.getStatus().name();
         LocalDateTime now = TimeUtil.now();
 
-        order.voidOrder(reason, operator.userId(), now);
+        lifecycle.relate(order, command.relatedRepairNo(), false);
+        lifecycle.voidOrder(order, reason, operator.userId(), now);
         order.touch(operator.userId(), now);
-        RepairOrder saved = repairOrderRepository.save(order);
+        RepairOrder saved = repairOrderRepository.saveAndFlush(order);
 
         BizEvent event = auditService.record(AuditCommand.builder()
                 .businessType(AuditBusinessType.REPAIR)
                 .businessNo(order.getRepairNo())
                 .action("VOID")
+                .targetRecord(order.getRelatedRepairNo())
                 .previousState(previousState)
                 .nextState(saved.getStatus().name())
                 .reason(reason)
@@ -477,12 +494,12 @@ public class RepairOrderService {
     public RepairActionResult resume(RepairResumeCommand command) {
         OperatorContext operator = currentOperatorService.current();
         requireRepairer(operator);
-        return idempotencyService.execute(command.requestId(), ACTION_RESUME, RepairActionResult.class,
+        return idempotencyService.executeReserved(command.requestId().trim(), ACTION_RESUME, operator, RepairActionResult.class,
                 () -> doResume(command, operator));
     }
 
     private RepairActionResult doResume(RepairResumeCommand command, OperatorContext operator) {
-        RepairOrder order = requireOrder(command.repairNo());
+        RepairOrder order = lockOrder(command.repairNo());
         requireWorkshopScope(operator, order);
         requireVersion(order, command.businessVersion());
         if (RepairOrderStatus.PURCHASING != order.getStatus()) {
@@ -501,9 +518,9 @@ public class RepairOrderService {
 
         openWaits.forEach(record -> record.end(now, operator.userId(), reason));
         repairWaitRecordRepository.saveAll(openWaits);
-        order.resumeRepairing();
+        order.transition(RepairOrderStatus.REPAIRING, null, now);
         order.touch(operator.userId(), now);
-        RepairOrder saved = repairOrderRepository.save(order);
+        RepairOrder saved = repairOrderRepository.saveAndFlush(order);
 
         BizEvent event = auditService.record(AuditCommand.builder()
                 .businessType(AuditBusinessType.REPAIR)
@@ -532,11 +549,10 @@ public class RepairOrderService {
     @Transactional(readOnly = true)
     public Page<RepairOrderDTO> query(Request<RepairQueryCommand> request) {
         OperatorContext operator = currentOperatorService.current();
-        Long workshopId = resolveReadWorkshop(operator);
-        Long assigneeId = resolveForcedAssignee(operator);
         Sort sort = Sort.by(Sort.Order.desc("dispatchedAt"), Sort.Order.desc("id"));
         return repairOrderRepository
-                .findAll(repairOrderRepository.toSpecification(workshopId, assigneeId, request.body()),
+                .findAll(repairOrderRepository.toSpecification(null, null, request.body(), operator.userId())
+                                .and(workflowAccess.readable(operator)),
                         PageRequest.of(request.page() - 1, request.size(), sort))
                 .map(RepairOrderDTO::of);
     }
@@ -547,23 +563,33 @@ public class RepairOrderService {
     @Transactional(readOnly = true)
     public RepairOrderDetailDTO detail(RepairDetailCommand command) {
         OperatorContext operator = currentOperatorService.current();
-        RepairOrder order = requireOrder(command.repairNo());
-        requireReadScope(operator, order);
+        String no = requireText(command.repairNo(), "维修单号不能为空");
+        RepairOrder order = repairOrderRepository.findOne(workflowAccess.readable(operator)
+                        .and((root, query, builder) -> builder.equal(root.get("repairNo"), no)))
+                .orElseThrow(() -> new ForbiddenException("工单不存在或无权查看"));
 
         LocalDateTime now = TimeUtil.now();
         List<RepairRound> rounds = repairRoundRepository.findByRepairNoOrderByRoundNoAsc(order.getRepairNo());
         List<RepairWaitRecord> waitRecords = repairWaitRecordRepository
                 .findByRepairNoOrderByStartedAtAscIdAsc(order.getRepairNo());
 
+        boolean ready = waitRecords.stream().noneMatch(wait -> wait.getEndedAt() == null)
+                && rounds.stream().anyMatch(round -> Objects.equals(order.getCurrentRoundNo(), round.getRoundNo())
+                && round.isArrived() && round.isFinished() && !round.isConfirmRequested());
+        RepairWorkflowQueryService.WorkflowView view = workflowQuery.detailView(order, operator, ready);
+        LocalDateTime estimateAt = order.getStatus().isTerminal() ? null : now;
         return new RepairOrderDetailDTO(
                 RepairOrderDTO.of(order),
-                rounds.stream().map(round -> RepairRoundDTO.of(round, now)).toList(),
-                waitRecords.stream().map(record -> RepairWaitRecordDTO.of(record, now)).toList(),
+                rounds.stream().map(round -> RepairRoundDTO.of(round,
+                        Objects.equals(round.getRoundNo(), order.getCurrentRoundNo()) ? estimateAt : null)).toList(),
+                waitRecords.stream().map(record -> RepairWaitRecordDTO.of(record, estimateAt)).toList(),
                 attachmentRepository.findByBizTypeAndBizNoOrderByUploadedAtAscIdAsc(AttachmentBizType.REPAIR,
                                 order.getRepairNo())
                         .stream().map(AttachmentDTO::of).toList(),
                 auditService.trace(order.getRepairNo()),
-                timing(order, rounds, waitRecords, now)
+                timing(order, rounds, waitRecords, now),
+                purchaseGroups(operator, order),
+                view.assignments(), view.exceptions(), view.actions(), view.handlerName()
         );
     }
 
@@ -576,7 +602,7 @@ public class RepairOrderService {
         requireDirector(operator);
         return userRepository
                 .findEnabledByWorkshopAndRoleIds(operator.workshopId(), List.of(BizRole.REPAIRER.getRoleId()))
-                .stream().map(UserAccountDTO::of).toList();
+                .stream().filter(RepairWorkflowAccess::eligibleRepairer).map(UserAccountDTO::of).toList();
     }
 
     // ------------------------------------------------------------------
@@ -604,88 +630,37 @@ public class RepairOrderService {
                 .build());
     }
 
+    private List<RepairOrderDetailDTO.PurchaseGroup> purchaseGroups(OperatorContext operator, RepairOrder order) {
+        if (!operator.hasPermissions(java.util.Set.of(100306L))) {
+            return List.of();
+        }
+        Long requesterId = operator.isAdmin() || operator.hasAny(BizRole.WORKSHOP_DIRECTOR, BizRole.REPAIR_SUPERVISOR)
+                ? null : operator.userId();
+        return purchaseOrderRepository.findLatestForRepair(order.getRepairNo(), order.getWorkshopId(), requesterId)
+                .stream()
+                .map(purchase -> new RepairOrderDetailDTO.PurchaseGroup(
+                        purchase.getGroupNo(), purchase.getPurchaseNo(), purchase.getVersion(), purchase.getStatus()))
+                .toList();
+    }
+
+    /** 详情与统计复用同一时点、同一套区间判定。异常的未关闭记录仍需提示，不能用暂估值判定是否关闭。 */
     private RepairTimingDTO timing(RepairOrder order,
                                    List<RepairRound> rounds,
                                    List<RepairWaitRecord> waitRecords,
                                    LocalDateTime now) {
-        Long responseMinutes = null;
-        Long repairMinutes = null;
-        Long currentRoundElapsedMinutes = null;
-        long finishedMinutes = 0L;
-        boolean hasFinished = false;
-        for (RepairRound round : rounds) {
-            if (null == round.getStartedAt()) {
-                continue;
-            }
-            if (null != round.getFinishedAt()) {
-                finishedMinutes += Duration.between(round.getStartedAt(), round.getFinishedAt()).toMinutes();
-                hasFinished = true;
-            } else {
-                currentRoundElapsedMinutes = Duration.between(round.getStartedAt(), now).toMinutes();
-            }
-            if (null == responseMinutes && null != order.getAcceptedAt() && 1 == round.getRoundNo()) {
-                responseMinutes = Duration.between(order.getAcceptedAt(), round.getStartedAt()).toMinutes();
-            }
-        }
-        if (hasFinished) {
-            repairMinutes = finishedMinutes;
-        }
-
-        List<Interval> closedWaits = new ArrayList<>();
-        List<Interval> openWaits = new ArrayList<>();
-        waitRecords.forEach(record -> {
-            if (null == record.getEndedAt()) {
-                openWaits.add(new Interval(record.getStartedAt(), now));
-            } else {
-                closedWaits.add(new Interval(record.getStartedAt(), record.getEndedAt()));
-            }
-        });
-
-        Long cycleMinutes = null;
-        if (RepairOrderStatus.SUCCESS == order.getStatus() && null != order.getDoneAt()) {
-            cycleMinutes = Duration.between(order.getDispatchedAt(), order.getDoneAt()).toMinutes();
-        }
-        Long downtimeMinutes = null;
-        if (null != order.getDowntimeStart() && null != order.getDowntimeEnd()) {
-            downtimeMinutes = Duration.between(order.getDowntimeStart(), order.getDowntimeEnd()).toMinutes();
-        }
-
+        RepairTimes times = RepairTimes.of(order, rounds, waitRecords, now);
         return new RepairTimingDTO(
-                responseMinutes,
-                repairMinutes,
-                currentRoundElapsedMinutes,
-                closedWaits.isEmpty() ? null : unionMinutes(closedWaits),
-                openWaits.isEmpty() ? null : unionMinutes(openWaits),
-                !openWaits.isEmpty(),
-                cycleMinutes,
-                downtimeMinutes
+                times.response(),
+                times.work(),
+                times.ongoing(),
+                times.waitMinutes(),
+                times.openWait(),
+                waitRecords.stream().anyMatch(RepairWaitRecord::isOpen),
+                times.cycle(),
+                times.downMinutes(),
+                !times.anomalies().isEmpty(),
+                times.anomalies()
         );
-    }
-
-    /**
-     * 多段区间取并集，重叠只算一次。
-     */
-    private long unionMinutes(List<Interval> intervals) {
-        List<Interval> sorted = intervals.stream()
-                .sorted(Comparator.comparing(Interval::start))
-                .toList();
-        long total = 0L;
-        LocalDateTime currentStart = sorted.get(0).start();
-        LocalDateTime currentEnd = sorted.get(0).end();
-        for (int index = 1; index < sorted.size(); index++) {
-            Interval interval = sorted.get(index);
-            if (!interval.start().isAfter(currentEnd)) {
-                if (interval.end().isAfter(currentEnd)) {
-                    currentEnd = interval.end();
-                }
-                continue;
-            }
-            total += Duration.between(currentStart, currentEnd).toMinutes();
-            currentStart = interval.start();
-            currentEnd = interval.end();
-        }
-        total += Duration.between(currentStart, currentEnd).toMinutes();
-        return total;
     }
 
     private void requireNoOpenWait(String repairNo) {
@@ -768,7 +743,7 @@ public class RepairOrderService {
     private Assignee resolveAssignee(String assignType, Long assigneeId, Long workshopId) {
         AssignType type = AssignType.of(assignType);
         List<UserInfo> candidates = userRepository.findEnabledByWorkshopAndRoleIds(workshopId,
-                List.of(BizRole.REPAIRER.getRoleId()));
+                List.of(BizRole.REPAIRER.getRoleId())).stream().filter(RepairWorkflowAccess::eligibleRepairer).toList();
         if (candidates.isEmpty()) {
             throw new ServiceException("本车间没有可派的启用维修员");
         }
@@ -815,8 +790,8 @@ public class RepairOrderService {
                 .stream().map(UserInfo::getId).toList();
     }
 
-    private RepairOrder requireOrder(String repairNo) {
-        return repairOrderRepository.findByRepairNo(requireText(repairNo, "维修单号不能为空"))
+    private RepairOrder lockOrder(String repairNo) {
+        return repairOrderRepository.lockByRepairNo(requireText(repairNo, "维修单号不能为空"))
                 .orElseThrow(() -> new ServiceException("维修单不存在"));
     }
 
@@ -826,7 +801,7 @@ public class RepairOrderService {
     }
 
     private void requireDirector(OperatorContext operator) {
-        if (!operator.has(BizRole.WORKSHOP_DIRECTOR)) {
+        if (operator.isAdmin() || !operator.has(BizRole.WORKSHOP_DIRECTOR)) {
             throw new ForbiddenException("仅本车间主任可办理该动作");
         }
         if (null == operator.workshopId()) {
@@ -835,7 +810,7 @@ public class RepairOrderService {
     }
 
     private void requireRepairer(OperatorContext operator) {
-        if (!operator.has(BizRole.REPAIRER)) {
+        if (operator.isAdmin() || !operator.has(BizRole.REPAIRER)) {
             throw new ForbiddenException("仅维修员可办理该动作");
         }
     }
@@ -847,35 +822,6 @@ public class RepairOrderService {
         if (null == operator.workshopId() || !operator.workshopId().equals(order.getWorkshopId())) {
             throw new ForbiddenException("无权办理其他车间的维修单");
         }
-    }
-
-    private void requireReadScope(OperatorContext operator, RepairOrder order) {
-        requireWorkshopScope(operator, order);
-        if (operator.isAdmin() || operator.has(BizRole.WORKSHOP_DIRECTOR)
-                || operator.has(BizRole.REPAIR_SUPERVISOR)) {
-            return;
-        }
-        if (!Objects.equals(order.getAssigneeId(), operator.userId())) {
-            throw new ForbiddenException("无权查看非本人经办的维修单");
-        }
-    }
-
-    private Long resolveReadWorkshop(OperatorContext operator) {
-        if (operator.isAdmin()) {
-            return null;
-        }
-        if (null == operator.workshopId()) {
-            throw new ForbiddenException("当前账号未归属车间，无法查询业务数据");
-        }
-        return operator.workshopId();
-    }
-
-    private Long resolveForcedAssignee(OperatorContext operator) {
-        if (operator.isAdmin() || operator.has(BizRole.WORKSHOP_DIRECTOR)
-                || operator.has(BizRole.REPAIR_SUPERVISOR)) {
-            return null;
-        }
-        return operator.userId();
     }
 
     private void requireVersion(RepairOrder order, Integer expected) {
@@ -948,11 +894,5 @@ public class RepairOrderService {
      * 派工结果：分配方式、实际被派人以及本次使用的合法候选集依据。
      */
     private record Assignee(AssignType assignType, UserInfo user, String candidateSnapshot) {
-    }
-
-    /**
-     * 计时区间：多段区间取并集时使用。
-     */
-    private record Interval(LocalDateTime start, LocalDateTime end) {
     }
 }

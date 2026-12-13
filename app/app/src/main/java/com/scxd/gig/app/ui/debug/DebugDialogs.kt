@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
@@ -37,7 +36,7 @@ fun DebugFeedbackDialog(
     onConfirm: (List<String>, String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var selected by remember { mutableStateOf(setOf<String>()) }
+    var selected by remember { mutableStateOf(setOf<DebugPreparationItem>()) }
     var description by remember { mutableStateOf("") }
     val canSubmit = selected.isNotEmpty() && description.trim().isNotEmpty()
 
@@ -55,21 +54,8 @@ fun DebugFeedbackDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Labels.PREPARATION_ITEMS.forEach { item ->
-                    val checked = item in selected
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                selected = if (checked) selected - item else selected + item
-                            }
-                            .padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Checkbox(checked = checked, onCheckedChange = null)
-                        Spacer(Modifier.width(4.dp))
-                        Text(item, style = MaterialTheme.typography.bodyMedium)
-                    }
+                PreparationChecks(selected, enabled = true) { item, checked ->
+                    selected = if (checked) selected + item else selected - item
                 }
                 Spacer(Modifier.height(8.dp))
                 FormTextField(
@@ -87,7 +73,7 @@ fun DebugFeedbackDialog(
             TextButton(
                 onClick = {
                     onConfirm(
-                        Labels.PREPARATION_ITEMS.filter { it in selected },
+                        DebugPreparationItem.entries.filter { it in selected }.map { it.missingItem },
                         description.trim()
                     )
                 },
@@ -98,11 +84,14 @@ fun DebugFeedbackDialog(
     )
 }
 
-private data class DefectDraft(
+/** 每一条已新增的尺寸都须完整，避免提交时默默丢掉半填的检验数据。 */
+internal data class DefectDraft(
     val dimensionName: String = "",
     val standard: String = "",
     val measured: String = ""
-)
+) {
+    val complete: Boolean get() = dimensionName.isNotBlank() && standard.isNotBlank() && measured.isNotBlank()
+}
 
 /** 检验判定。不合格必须给出至少一条三字段齐全的尺寸明细。 */
 @Composable
@@ -115,9 +104,7 @@ fun DebugInspectDialog(
     var remark by remember { mutableStateOf("") }
 
     val unqualified = result == "UNQUALIFIED"
-    val defectsValid = !unqualified || defects.any {
-        it.dimensionName.isNotBlank() && it.standard.isNotBlank() && it.measured.isNotBlank()
-    }
+    val defectsValid = !unqualified || (defects.isNotEmpty() && defects.all { it.complete })
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -128,32 +115,20 @@ fun DebugInspectDialog(
                     .heightIn(max = 440.dp)
                     .verticalScroll(rememberScrollState())
             ) {
-                listOf("QUALIFIED" to "合格", "UNQUALIFIED" to "不合格").forEach { option ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { result = option.first }
-                            .padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        RadioButton(
-                            selected = result == option.first,
-                            onClick = { result = option.first }
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(option.second, style = MaterialTheme.typography.bodyMedium)
-                    }
-                }
+                OrderOption("合格", "完成本轮检验并结单", !unqualified, true) { result = "QUALIFIED" }
+                Spacer(Modifier.height(8.dp))
+                OrderOption("不合格", "登记不合格尺寸，退回返工", unqualified, true) { result = "UNQUALIFIED" }
 
                 if (unqualified) {
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        text = "不合格尺寸明细（至少一条，三项都要填）",
+                        text = "至少一条尺寸明细，每条均需填完整。未使用的明细请删除。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     defects.forEachIndexed { index, draft ->
                         Spacer(Modifier.height(8.dp))
+                        Text("尺寸 ${index + 1}", style = MaterialTheme.typography.titleSmall)
                         FormTextField(
                             value = draft.dimensionName,
                             onValueChange = { value ->
@@ -216,26 +191,20 @@ fun DebugInspectDialog(
             TextButton(
                 onClick = {
                     val rows = if (unqualified) {
-                        defects
-                            .filter {
-                                it.dimensionName.isNotBlank() &&
-                                    it.standard.isNotBlank() &&
-                                    it.measured.isNotBlank()
-                            }
-                            .map {
-                                DebugDefectRequest(
-                                    dimensionName = it.dimensionName.trim(),
-                                    standard = it.standard.trim(),
-                                    measured = it.measured.trim()
-                                )
-                            }
+                        defects.map {
+                            DebugDefectRequest(
+                                dimensionName = it.dimensionName.trim(),
+                                standard = it.standard.trim(),
+                                measured = it.measured.trim()
+                            )
+                        }
                     } else {
                         emptyList()
                     }
                     onConfirm(result, rows, remark.trim().takeIf { it.isNotEmpty() })
                 },
                 enabled = defectsValid
-            ) { Text("提交") }
+            ) { Text(if (unqualified) "退回返工" else "确认合格") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
     )

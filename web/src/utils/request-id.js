@@ -9,3 +9,15 @@ export function newRequestId(prefix = 'WEB') {
   const rand = Math.random().toString(36).slice(2, 10)
   return `${prefix}-${Date.now().toString(36)}-${counter.toString(36)}-${rand}`
 }
+
+// 一次打开表单对应一次提交意图。网络超时重试沿用原编号，修改内容后重新生成。
+export function requestForForm(prefix) {
+  let lastBody
+  let requestId
+  return body => {
+    const current = JSON.stringify(body)
+    if (current !== lastBody) requestId = newRequestId(prefix)
+    lastBody = current
+    return { ...body, requestId }
+  }
+}

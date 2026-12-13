@@ -5,15 +5,16 @@ import com.scxd.gig.idempotency.IdempotentResult;
 import com.scxd.gig.idempotency.entity.BizRequest;
 import com.scxd.gig.idempotency.repository.BizRequestRepository;
 import com.scxd.gig.security.authorization.CurrentOperatorService;
+import com.scxd.gig.security.authorization.OperatorContext;
 import com.scxd.gig.util.JsonUtil;
+import com.scxd.gig.util.TimeUtil;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
-import java.util.Optional;
+import java.util.Objects;
 import java.util.function.Supplier;
 
 /**
@@ -50,21 +51,28 @@ public class IdempotencyService {
         if (!StringUtils.hasText(action)) {
             throw new ServiceException("动作标识不能为空");
         }
-        String normalizedRequestId = requestId.trim();
-        Optional<BizRequest> existing = bizRequestRepository.findByRequestIdAndAction(normalizedRequestId, action);
-        if (existing.isPresent()) {
-            return readResult(existing.get(), resultType);
+        // 沿用原请求键，兼容历史快照。先锁定登记并核对操作人，避免并发请求先后执行业务再争抢唯一键。
+        return executeReserved(requestId.trim(), action, currentOperatorService.current(), resultType, supplier);
+    }
+
+    /**
+     * 在同一事务内先占用作用域内的请求键，再执行业务。并发重试等首个事务完成后读取原结果，
+     * 首次执行失败时预约与业务一起回滚，等待者可重新执行。
+     */
+    @Transactional
+    public <T extends IdempotentResult> T executeReserved(String requestKey, String action, OperatorContext operator,
+                                                           Class<T> resultType, Supplier<T> supplier) {
+        bizRequestRepository.reserve(requestKey, action, operator.userId(), TimeUtil.now());
+        BizRequest record = bizRequestRepository.findReserved(requestKey, action)
+                .orElseThrow(() -> new ServiceException("提交登记失败，请稍后重试"));
+        if (!Objects.equals(record.getOperatorId(), operator.userId())) {
+            throw new ServiceException("请求标识已被使用，请重新发起提交");
+        }
+        if (StringUtils.hasText(record.getResultJson())) {
+            return readResult(record, resultType);
         }
         T result = supplier.get();
-        BizRequest record = BizRequest.of(normalizedRequestId, action, currentOperatorService.current().userId(), result);
-        try {
-            bizRequestRepository.saveAndFlush(record);
-        } catch (DataIntegrityViolationException e) {
-            log.warn("并发重复提交，requestId={}, action={}", normalizedRequestId, action);
-            return bizRequestRepository.findByRequestIdAndAction(normalizedRequestId, action)
-                    .map(recordInDb -> readResult(recordInDb, resultType))
-                    .orElse(result);
-        }
+        record.complete(result);
         return result;
     }
 

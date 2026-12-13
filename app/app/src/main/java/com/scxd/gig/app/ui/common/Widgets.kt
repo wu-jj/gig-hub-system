@@ -18,14 +18,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -36,8 +33,6 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -73,7 +68,7 @@ fun toneContent(tone: Tone): androidx.compose.ui.graphics.Color = when (tone) {
 fun StatusChip(text: String, tone: Tone = Tone.NEUTRAL, modifier: Modifier = Modifier) {
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(6.dp),
+        shape = RoundedCornerShape(8.dp),
         color = toneContainer(tone),
         contentColor = toneContent(tone)
     ) {
@@ -97,7 +92,8 @@ fun SectionCard(
     Card(
         modifier = modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        shape = RoundedCornerShape(12.dp)
+        shape = RoundedCornerShape(14.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Column(Modifier.padding(contentPadding)) {
             if (title != null || trailing != null) {
@@ -229,37 +225,6 @@ fun NoticeBanner(text: String, tone: Tone = Tone.INFO, modifier: Modifier = Modi
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun GigTopBar(
-    title: String,
-    onBack: (() -> Unit)? = null,
-    onRefresh: (() -> Unit)? = null,
-    actions: @Composable RowScope.() -> Unit = {}
-) {
-    TopAppBar(
-        title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        navigationIcon = {
-            if (onBack != null) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
-                }
-            }
-        },
-        actions = {
-            if (onRefresh != null) {
-                IconButton(onClick = onRefresh) {
-                    Icon(Icons.Default.Refresh, contentDescription = "刷新")
-                }
-            }
-            actions()
-        },
-        colors = TopAppBarDefaults.topAppBarColors(
-            containerColor = MaterialTheme.colorScheme.surface,
-            titleContentColor = MaterialTheme.colorScheme.onSurface
-        )
-    )
-}
 
 /** 列表底部的加载更多 / 失败重试。到底后不显示任何内容。 */
 @Composable
@@ -514,7 +479,8 @@ fun ActionBar(
 fun ButtonGrid(
     buttons: List<Pair<String, () -> Unit>>,
     enabled: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    disabledLabels: Set<String> = emptySet()
 ) {
     Column(
         modifier = modifier,
@@ -525,7 +491,7 @@ fun ButtonGrid(
                 row.forEach { (label, onClick) ->
                     OutlinedButton(
                         onClick = onClick,
-                        enabled = enabled,
+                        enabled = enabled && label !in disabledLabels,
                         modifier = Modifier.weight(1f)
                     ) { Text(label) }
                 }

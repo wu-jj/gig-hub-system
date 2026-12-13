@@ -33,7 +33,7 @@
 
           <div class="gallery-meta">
             <div class="gig-detail-label">编号：{{ item.attachmentNo }}</div>
-            <div class="gig-detail-label">上传人：{{ item.uploaderSnapshot || `账号 #${item.uploaderId ?? '-'}` }}</div>
+            <div class="gig-detail-label">上传人：{{ personName(item.uploaderSnapshot, '账号 #' + (item.uploaderId ?? '-')) }}</div>
             <div class="gig-detail-label">拍摄时间：{{ formatDateTime(item.shotAt) }}</div>
             <div class="gig-detail-label">服务器接收：{{ formatDateTime(item.uploadedAt) }}</div>
             <div v-if="item.machineCode" class="gig-detail-label">机台水印：{{ item.machineCode }}</div>
@@ -46,7 +46,7 @@
             <div class="gallery-actions">
               <el-button link size="small" type="primary" @click="download(item)">下载</el-button>
               <el-button
-                v-if="allowSupplement"
+                v-if="allowSupplement && (!supplementFilter || supplementFilter(item))"
                 link
                 size="small"
                 @click="emit('supplement', item)"
@@ -65,13 +65,14 @@
 import { computed, onUnmounted, reactive, watch } from 'vue'
 import { attachmentBlob, attachmentDownloadUrl } from '@/api/attachment'
 import { ATTACHMENT_STAGE } from '@/constants/enums'
-import { formatDateTime, isImage } from '@/utils/format'
+import { formatDateTime, isImage, personName } from '@/utils/format'
 
 const props = defineProps({
   attachments: { type: Array, default: () => [] },
   // 采购按版本分组，其余按轮次分组。
   groupByVersion: { type: Boolean, default: false },
-  allowSupplement: { type: Boolean, default: false }
+  allowSupplement: { type: Boolean, default: false },
+  supplementFilter: { type: Function, default: null }
 })
 
 const emit = defineEmits(['supplement'])

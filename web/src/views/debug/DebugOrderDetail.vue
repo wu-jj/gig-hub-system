@@ -28,7 +28,7 @@
           <el-descriptions-item label="工序">{{ order.processName }}</el-descriptions-item>
           <el-descriptions-item label="当前批次">{{ order.currentDispatchNo ?? 0 }}</el-descriptions-item>
           <el-descriptions-item label="当前轮次">{{ order.currentRoundNo ?? 0 }}</el-descriptions-item>
-          <el-descriptions-item label="被派调试员">{{ order.assigneeSnapshot || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="被派调试员">{{ personName(order.assigneeSnapshot) }}</el-descriptions-item>
           <el-descriptions-item label="返工次数">{{ order.reworkCount ?? 0 }}</el-descriptions-item>
           <el-descriptions-item label="纠错次数">{{ order.correctionCount ?? 0 }}</el-descriptions-item>
           <el-descriptions-item label="首次派单时间">{{ formatDateTime(order.firstDispatchedAt) }}</el-descriptions-item>
@@ -62,7 +62,7 @@
           <el-table-column prop="relatedFeedbackNo" label="关联反馈" width="160">
             <template #default="{ row }">{{ row.relatedFeedbackNo || '-' }}</template>
           </el-table-column>
-          <el-table-column prop="confirmedSnapshot" label="确认人" min-width="140" />
+          <el-table-column prop="confirmedSnapshot" label="确认人" min-width="140" :formatter="(_row, _column, value) => personName(value)" />
           <el-table-column label="确认时间" width="170">
             <template #default="{ row }">{{ formatDateTime(row.confirmedAt) }}</template>
           </el-table-column>
@@ -76,8 +76,8 @@
           <el-table-column label="方式" width="100">
             <template #default="{ row }">{{ labelOf(ASSIGN_TYPE, row.assignType) }}</template>
           </el-table-column>
-          <el-table-column prop="assigneeSnapshot" label="被派调试员" min-width="160" />
-          <el-table-column prop="dispatchedSnapshot" label="派发人" min-width="140" />
+          <el-table-column prop="assigneeSnapshot" label="被派调试员" min-width="160" :formatter="(_row, _column, value) => personName(value)" />
+          <el-table-column prop="dispatchedSnapshot" label="派发人" min-width="140" :formatter="(_row, _column, value) => personName(value)" />
           <el-table-column label="派发时间" width="170">
             <template #default="{ row }">{{ formatDateTime(row.dispatchedAt) }}</template>
           </el-table-column>
@@ -107,7 +107,7 @@
           <el-table-column prop="roundNo" label="轮次" width="80" />
           <el-table-column prop="items" label="缺项" min-width="200" />
           <el-table-column prop="description" label="说明" min-width="200" />
-          <el-table-column prop="feedbackSnapshot" label="反馈人" min-width="140" />
+          <el-table-column prop="feedbackSnapshot" label="反馈人" min-width="140" :formatter="(_row, _column, value) => personName(value)" />
           <el-table-column label="反馈时间" width="170">
             <template #default="{ row }">{{ formatDateTime(row.feedbackAt) }}</template>
           </el-table-column>
@@ -159,7 +159,7 @@
             <template #default="{ row }">{{ formatDateTime(row.submittedAt) }}</template>
           </el-table-column>
           <el-table-column prop="claimedSnapshot" label="领取检验员" min-width="140">
-            <template #default="{ row }">{{ row.claimedSnapshot || '-' }}</template>
+            <template #default="{ row }">{{ personName(row.claimedSnapshot) }}</template>
           </el-table-column>
           <el-table-column label="判定" width="100">
             <template #default="{ row }">
@@ -407,7 +407,7 @@ import {
   voidDebugOrder
 } from '@/api/debug'
 import { newRequestId } from '@/utils/request-id'
-import { formatDateTime, shortText } from '@/utils/format'
+import { formatDateTime, personName, shortText } from '@/utils/format'
 import StatusTag from '@/components/StatusTag.vue'
 import AttachmentGallery from '@/components/AttachmentGallery.vue'
 import AttachmentUploader from '@/components/AttachmentUploader.vue'

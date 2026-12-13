@@ -57,6 +57,18 @@ export const PERM = {
   REPAIR_DETAIL: 100208,
   REPAIR_CANDIDATES: 100209,
 
+  REPAIR_WORK: 100210,
+  REPAIR_COORDINATE: 100211,
+  REPAIR_HELPER_APPROVAL: 100212,
+  REPAIR_TAKE_OVER: 100213,
+  REPAIR_COLLABORATORS: 100214,
+  REPAIR_CORRECT: 100215,
+  SHIFT_QUERY: 100216,
+  SHIFT_MANAGE: 100217,
+  REPORTING_MANAGE: 100218,
+  MONITOR_QUERY: 100219,
+  WORKFLOW_RULE_MANAGE: 100220,
+
   // 采购支线
   PURCHASE_APPLY: 100301,
   PURCHASE_APPROVE: 100302,
@@ -74,7 +86,12 @@ export const PERM = {
   MESSAGE_QUERY: 100501,
   MESSAGE_READ: 100502,
   TODO_QUERY: 100503,
-  AUDIT_QUERY: 100504
+  AUDIT_QUERY: 100504,
+
+  // 统计与报表
+  DEBUG_REPORT: 100601,
+  REPAIR_REPORT: 100602,
+  REPORT_EXPORT: 100603
 }
 
 export const PERM_LABEL = {
@@ -123,6 +140,17 @@ export const PERM_LABEL = {
   100207: '维修单列表',
   100208: '维修单详情',
   100209: '维修派工候选',
+  100210: '维修员现场办理',
+  100211: '工单协调及代办',
+  100212: '跨车间增援审批',
+  100213: '上级接管',
+  100214: '维修协作人员查询',
+  100215: '维修结论纠错',
+  100216: '排班与汇报关系查询',
+  100217: '维护排班',
+  100218: '维护汇报关系',
+  100219: '领导监控与流程规则查询',
+  100220: '维护车间流程规则',
   100301: '采购申请与重提',
   100302: '采购任一审批',
   100303: '登记采购',
@@ -135,5 +163,8 @@ export const PERM_LABEL = {
   100501: '站内消息查询',
   100502: '站内消息已读',
   100503: '待办查询',
-  100504: '审计流水查询'
+  100504: '审计流水查询',
+  100601: '调试统计查询',
+  100602: '维修与采购统计查询',
+  100603: '统计报表导出'
 }

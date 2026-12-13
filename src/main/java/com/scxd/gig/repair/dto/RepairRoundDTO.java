@@ -1,9 +1,9 @@
 package com.scxd.gig.repair.dto;
 
 import com.scxd.gig.repair.entity.RepairRound;
+import com.scxd.gig.repair.service.RepairTimes;
 import io.swagger.v3.oas.annotations.media.Schema;
 
-import java.time.Duration;
 import java.time.LocalDateTime;
 
 /**
@@ -45,16 +45,9 @@ public record RepairRoundDTO(
         boolean inProgress
 ) {
 
-    public static RepairRoundDTO of(RepairRound round, LocalDateTime now) {
-        Long repairMinutes = null;
-        Long elapsedMinutes = null;
-        if (null != round.getStartedAt()) {
-            if (null != round.getFinishedAt()) {
-                repairMinutes = Duration.between(round.getStartedAt(), round.getFinishedAt()).toMinutes();
-            } else {
-                elapsedMinutes = Duration.between(round.getStartedAt(), now).toMinutes();
-            }
-        }
+    /** 仅在办单当前轮提供暂估截止时间，历史轮次和终态单不持续累计。 */
+    public static RepairRoundDTO of(RepairRound round, LocalDateTime estimateAt) {
+        boolean inProgress = round.getFinishedAt() == null && estimateAt != null;
         return new RepairRoundDTO(
                 round.getRoundNo(),
                 round.getReasonType().name(),
@@ -68,9 +61,9 @@ public record RepairRoundDTO(
                 round.getCorrectionReason(),
                 round.getRelatedRoundNo(),
                 round.getOperationNo(),
-                repairMinutes,
-                elapsedMinutes,
-                null == round.getFinishedAt()
+                RepairTimes.duration(round.getStartedAt(), round.getFinishedAt()),
+                inProgress ? RepairTimes.duration(round.getStartedAt(), estimateAt) : null,
+                inProgress
         );
     }
 }

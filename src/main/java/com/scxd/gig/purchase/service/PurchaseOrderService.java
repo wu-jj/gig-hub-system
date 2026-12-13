@@ -171,8 +171,8 @@ public class PurchaseOrderService {
             if (!Objects.equals(previous.getRepairNo(), repair.getRepairNo())) {
                 throw new ServiceException("重提版本必须关联同一维修单");
             }
-            if (!Objects.equals(previous.getRequesterId(), operator.userId())) {
-                throw new ForbiddenException("只有原申请维修员可以重提新版本");
+            if (!Objects.equals(previous.getCurrentReceiverId(), operator.userId())) {
+                throw new ForbiddenException("只有当前领用责任人可以重提新版本");
             }
             if (PurchaseOrderStatus.REJECTED != previous.getStatus()) {
                 throw new BusinessConflictException("只有已驳回版本可以重提新版本");
@@ -189,7 +189,7 @@ public class PurchaseOrderService {
         List<PurchaseItem> items = purchaseItemRepository.saveAll(buildItems(purchaseNo, command.items()));
 
         String previousRepairState = repair.getStatus().name();
-        repair.startPurchasing();
+        repair.transition(RepairOrderStatus.PURCHASING, null, now);
         repair.touch(operator.userId(), now);
         repairOrderRepository.save(repair);
 
@@ -295,6 +295,9 @@ public class PurchaseOrderService {
 
         List<Long> recipients = new ArrayList<>(approverIds(order.getWorkshopId()));
         recipients.add(order.getRequesterId());
+        if (order.getCurrentReceiverId() != null) {
+            recipients.add(order.getCurrentReceiverId());
+        }
         recipients.remove(operator.userId());
         notificationService.notify(NotifyCommand.builder()
                 .eventNo(event.getOperationNo())
@@ -412,20 +415,23 @@ public class PurchaseOrderService {
                 .occurredAt(now)
                 .build());
 
-        notificationService.notify(NotifyCommand.builder()
-                .eventNo(event.getOperationNo())
-                .recipientIds(List.of(order.getRequesterId()))
-                .type(MessageType.PURCHASE_ARRIVED)
-                .title(String.format("采购单 %s 已到货", order.getPurchaseNo()))
-                .summary(String.format("采购组 %s 第 %d 版物品已到货，请确认领用",
-                        order.getGroupNo(), order.getVersion()))
-                .bizType(AuditBusinessType.PURCHASE)
-                .bizNo(order.getPurchaseNo())
-                .roundNo(repair.getCurrentRoundNo())
-                .version(order.getVersion())
-                .build());
-        notificationService.openTodo(new TodoCommand(order.getRequesterId(), TodoType.PURCHASE_RECEIVE,
-                AuditBusinessType.PURCHASE, order.getPurchaseNo()));
+        // 交接空档不向离岗员工发送领用待办；下次改派由维修事务补发。
+        if (order.getCurrentReceiverId() != null) {
+            notificationService.notify(NotifyCommand.builder()
+                    .eventNo(event.getOperationNo())
+                    .recipientIds(List.of(order.getCurrentReceiverId()))
+                    .type(MessageType.PURCHASE_ARRIVED)
+                    .title(String.format("采购单 %s 已到货", order.getPurchaseNo()))
+                    .summary(String.format("采购组 %s 第 %d 版物品已到货，请确认领用",
+                            order.getGroupNo(), order.getVersion()))
+                    .bizType(AuditBusinessType.PURCHASE)
+                    .bizNo(order.getPurchaseNo())
+                    .roundNo(repair.getCurrentRoundNo())
+                    .version(order.getVersion())
+                    .build());
+            notificationService.openTodo(new TodoCommand(order.getCurrentReceiverId(), TodoType.PURCHASE_RECEIVE,
+                    AuditBusinessType.PURCHASE, order.getPurchaseNo()));
+        }
 
         return PurchaseActionResult.of(saved, repair.getStatus().name(), event.getOperationNo(), now);
     }
@@ -435,7 +441,7 @@ public class PurchaseOrderService {
     // ------------------------------------------------------------------
 
     /**
-     * 原维修员本人确认领用：结束本版本关联的待料区间；
+     * 当前负责维修员本人确认领用：结束本版本关联的待料区间；
      * 同一维修单不再有未结束待料时恢复维修中，否则保持采购中。
      */
     @Transactional
@@ -453,8 +459,8 @@ public class PurchaseOrderService {
         if (PurchaseOrderStatus.ARRIVED != order.getStatus()) {
             throw new BusinessConflictException("仅已到货版本可确认领用");
         }
-        if (!Objects.equals(order.getRequesterId(), operator.userId())) {
-            throw new ForbiddenException("只有原申请维修员本人可以确认领用");
+        if (!Objects.equals(order.getCurrentReceiverId(), operator.userId())) {
+            throw new ForbiddenException("只有当前领用责任人可以确认领用");
         }
         RepairOrder repair = requireRepairOrder(order.getRepairNo());
         requireRepairActive(repair);
@@ -475,11 +481,12 @@ public class PurchaseOrderService {
 
         List<RepairWaitRecord> remaining = repairWaitRecordRepository
                 .findByRepairNoAndEndedAtIsNullOrderByStartedAtAscIdAsc(repair.getRepairNo());
-        if (remaining.isEmpty()) {
-            repair.resumeRepairing();
+        // 手工结束待料后工单可能已进入待确认或新一轮返工，补领物料不可回退状态。
+        if (RepairOrderStatus.PURCHASING == repair.getStatus() && remaining.isEmpty()) {
+            repair.transition(RepairOrderStatus.REPAIRING, null, now);
+            repair.touch(operator.userId(), now);
+            repairOrderRepository.save(repair);
         }
-        repair.touch(operator.userId(), now);
-        repairOrderRepository.save(repair);
 
         BizEvent event = auditService.record(AuditCommand.builder()
                 .businessType(AuditBusinessType.PURCHASE)
@@ -493,17 +500,19 @@ public class PurchaseOrderService {
                 .occurredAt(now)
                 .build());
 
-        auditService.record(AuditCommand.builder()
-                .businessType(AuditBusinessType.REPAIR)
-                .businessNo(repair.getRepairNo())
-                .action("WAIT_END")
-                .previousState(previousRepairState)
-                .nextState(repair.getStatus().name())
-                .targetRecord(order.getPurchaseNo())
-                .detail(JsonUtil.writeAsString(receiveDetail(order, repair, ownWaits.size(), remaining.size())))
-                .requestId(command.requestId())
-                .occurredAt(now)
-                .build());
+        if (!ownWaits.isEmpty()) {
+            auditService.record(AuditCommand.builder()
+                    .businessType(AuditBusinessType.REPAIR)
+                    .businessNo(repair.getRepairNo())
+                    .action("WAIT_END")
+                    .previousState(previousRepairState)
+                    .nextState(repair.getStatus().name())
+                    .targetRecord(order.getPurchaseNo())
+                    .detail(JsonUtil.writeAsString(receiveDetail(order, repair, ownWaits.size(), remaining.size())))
+                    .requestId(command.requestId())
+                    .occurredAt(now)
+                    .build());
+        }
 
         notificationService.closeTodos(TodoType.PURCHASE_RECEIVE, order.getPurchaseNo(), TodoStatus.DONE);
 
@@ -712,8 +721,9 @@ public class PurchaseOrderService {
                 || operator.has(BizRole.REPAIR_SUPERVISOR)) {
             return;
         }
-        if (!Objects.equals(order.getRequesterId(), operator.userId())) {
-            throw new ForbiddenException("无权查看非本人申请的采购单");
+        if (!Objects.equals(order.getRequesterId(), operator.userId())
+                && !Objects.equals(order.getCurrentReceiverId(), operator.userId())) {
+            throw new ForbiddenException("无权查看非本人经办的采购单");
         }
     }
 

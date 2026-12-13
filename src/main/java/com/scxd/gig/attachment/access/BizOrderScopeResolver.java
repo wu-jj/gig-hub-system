@@ -1,6 +1,7 @@
 package com.scxd.gig.attachment.access;
 
 import com.scxd.gig.attachment.enums.AttachmentBizType;
+import com.scxd.gig.security.authorization.OperatorContext;
 
 /**
  * 业务单据归属解析器。
@@ -13,6 +14,12 @@ public interface BizOrderScopeResolver {
      * 是否支持该业务类型。
      */
     boolean supports(AttachmentBizType bizType);
+
+    /** 读取默认按单据所属车间隔离。具有协作场景的业务可复用该单据的详情权限。 */
+    default boolean readable(OperatorContext operator, AttachmentBizType type, String bizNo) {
+        Long workshop = resolveWorkshopId(type, bizNo);
+        return operator.isAdmin() || (workshop != null && workshop.equals(operator.workshopId()));
+    }
 
     /**
      * 解析单据所属车间。

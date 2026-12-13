@@ -18,6 +18,9 @@ object StatusTone {
         "QUALIFIED" to Tone.SUCCESS,
         "VOIDED" to Tone.NEUTRAL,
         // 维修线
+        "ACCEPTED" to Tone.INFO,
+        "WAIT_COORDINATION" to Tone.WARNING,
+        "WAIT_HANDOVER" to Tone.WARNING,
         "REPAIRING" to Tone.INFO,
         "PURCHASING" to Tone.WARNING,
         "WAIT_CONFIRM" to Tone.WARNING,

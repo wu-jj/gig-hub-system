@@ -44,6 +44,8 @@ object Perm {
     const val REPAIR_QUERY = 100207L
     const val REPAIR_DETAIL = 100208L
     const val REPAIR_CANDIDATES = 100209L
+    const val WORKFLOW_SCHEDULE_QUERY = 100216L
+    const val WORKFLOW_MONITOR = 100219L
 
     // 采购支线
     const val PURCHASE_APPLY = 100301L
@@ -69,6 +71,8 @@ object Perm {
 object Roles {
     const val ADMIN = "超级管理员"
     const val WORKSHOP_DIRECTOR = "车间主任"
+    const val PRODUCTION_MANAGER = "生产经理"
+    const val FACTORY_DIRECTOR = "厂长"
     const val REPAIR_SUPERVISOR = "维修主管"
     const val DEBUGGER = "调试员"
     const val INSPECTOR = "检验员"
@@ -129,6 +133,17 @@ object PermNames {
         100207L to "维修单列表",
         100208L to "维修单详情",
         100209L to "维修派工候选",
+        100210L to "维修员现场办理",
+        100211L to "工单协调及代办",
+        100212L to "跨车间增援审批",
+        100213L to "上级接管",
+        100214L to "维修协作人员查询",
+        100215L to "维修结论纠错",
+        100216L to "排班与汇报关系查询",
+        100217L to "维护排班",
+        100218L to "维护汇报关系",
+        100219L to "领导监控与流程规则查询",
+        100220L to "维护车间流程规则",
         100301L to "采购申请与重提",
         100302L to "采购任一审批",
         100303L to "登记采购",

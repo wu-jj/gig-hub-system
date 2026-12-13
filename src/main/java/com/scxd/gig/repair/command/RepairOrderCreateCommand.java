@@ -8,6 +8,8 @@ import jakarta.validation.constraints.Size;
  * 报修派工命令。
  * 主任在 Web 或 App 发布报修即产生待接单维修单；设备关联本车间机台，检具填写名称、编号与所在工位。
  *
+ * @param scheduleId       可选派工班次
+ * @param relatedRepairNo  复发时关联原单号
  * @param requestId        请求标识，重复提交不产生重复维修单
  * @param objectType       维修对象类型 EQUIPMENT/FIXTURE
  * @param machineId        机台标识，设备必填
@@ -76,6 +78,13 @@ public record RepairOrderCreateCommand(
         String assignType,
 
         @Schema(description = "指定被派维修员标识")
-        Long assigneeId
+        Long assigneeId,
+
+        @Schema(description = "指定班次，留空取当前或下一有效班次")
+        Long scheduleId,
+
+        @Schema(description = "再次发生故障时关联的已结维修单")
+        @Size(max = 32, message = "关联单号不能超过 32 个字符")
+        String relatedRepairNo
 ) {
 }

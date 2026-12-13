@@ -5,15 +5,28 @@ import android.graphics.BitmapFactory
 import com.scxd.gig.app.core.constant.Perm
 import com.scxd.gig.app.core.network.ApiClient
 import com.scxd.gig.app.core.network.ApiException
+import com.scxd.gig.app.core.network.AttachmentSessionChanged
+import com.scxd.gig.app.core.session.AttachmentUploadOwner
 import com.scxd.gig.app.core.network.apiData
 import com.scxd.gig.app.core.session.SessionStore
 import com.scxd.gig.app.core.util.Ids
+import com.scxd.gig.app.data.local.LegacyPhotoRecovery
 import com.scxd.gig.app.data.local.PendingPhotoDao
 import com.scxd.gig.app.data.local.PendingPhotoEntity
 import com.scxd.gig.app.data.model.AttachmentDto
 import com.scxd.gig.app.core.util.PhotoFiles
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
@@ -35,9 +48,79 @@ import java.io.File
 class AttachmentRepository(
     private val apiClient: ApiClient,
     private val sessionStore: SessionStore,
-    private val dao: PendingPhotoDao,
-    private val photoFiles: PhotoFiles
+    private val photoFiles: PhotoFiles,
+    private val daoFor: (String) -> PendingPhotoDao,
+    private val legacyDao: () -> PendingPhotoDao?,
+    private val legacyRecovery: LegacyPhotoRecovery
 ) {
+
+    data class LegacyPhoto(val record: PendingPhotoEntity, val destination: AttachmentUploadOwner)
+
+    private val recoveryMutex = Mutex()
+    private val transfers = PhotoTransfers()
+    private val confirmations = MutableSharedFlow<PhotoConfirmation>()
+
+    /** 只在服务端确认后通知已打开的详情页。删除、文件丢失和切换账号均不属于确认。 */
+    internal val confirmedPhotos = confirmations.asSharedFlow()
+
+    fun observeLegacyPhotos(): Flow<List<LegacyPhoto>> =
+        sessionStore.legacyPhotoOwnerFlow.observeOwnedPhotos(emptyList()) { (owner, label) ->
+            legacyDao()?.observeAll(owner.userId)?.map { records ->
+                records.filter { it.matchesLegacyOwner(owner.userId, label) }.map { LegacyPhoto(it, owner) }
+            } ?: flowOf(emptyList())
+        }
+
+    suspend fun loadLegacyBitmap(candidate: LegacyPhoto, maxSide: Int = 480): Bitmap? = withContext(Dispatchers.IO) {
+        val record = ownedLegacyRecord(candidate, legacyDao() ?: return@withContext null) ?: return@withContext null
+        val bitmap = readLocalBitmap(record, maxSide)
+        if (sessionStore.legacyPhotoOwner?.first == candidate.destination) bitmap else {
+            bitmap?.recycle()
+            null
+        }
+    }
+
+    suspend fun recoverLegacyPhoto(candidate: LegacyPhoto): Result<Unit> = recoveryMutex.withLock {
+        val source = legacyDao() ?: return@withLock Result.failure(IllegalStateException("旧版照片已不存在"))
+        val record = ownedLegacyRecord(candidate, source)
+            ?: return@withLock Result.failure(IllegalStateException("当前服务或账号已切换，或旧版照片已恢复"))
+        val owner = candidate.destination
+        if (!File(record.filePath).isFile) {
+            return@withLock Result.failure(IllegalStateException("本地照片文件缺失"))
+        }
+        val reserved = legacyRecovery.reserve(record.clientRecordId, owner.baseUrl)
+        if (!reserved) {
+            return@withLock Result.failure(IllegalStateException("该照片已确认归属其他服务，请切回原服务完成恢复"))
+        }
+        if (sessionStore.attachmentSessionId(owner) == null) {
+            return@withLock Result.failure(IllegalStateException("当前服务或账号已切换，请切回原服务完成恢复"))
+        }
+
+        val destination = daoFor(owner.baseUrl)
+        if (destination.insertRecovered(record.forManualRecovery()) == -1L &&
+            destination.findById(owner.userId, record.clientRecordId)?.filePath != record.filePath) {
+            return@withLock Result.failure(IllegalStateException("目标已有同编号记录，旧版照片已保留"))
+        }
+        source.deleteById(owner.userId, record.clientRecordId)
+        Result.success(Unit)
+    }
+
+    /** 恢复复制后中断时，先清理旧引用，再允许新版记录删除共享文件。 */
+    private suspend fun clearLegacyReference(record: PendingPhotoEntity, owner: AttachmentUploadOwner) {
+        recoveryMutex.withLock {
+            val source = legacyDao() ?: return@withLock
+            val legacy = source.findById(owner.userId, record.clientRecordId) ?: return@withLock
+            if (legacy.filePath == record.filePath) source.deleteById(owner.userId, record.clientRecordId)
+        }
+    }
+
+    private suspend fun ownedLegacyRecord(candidate: LegacyPhoto, dao: PendingPhotoDao): PendingPhotoEntity? {
+        val (owner, label) = sessionStore.legacyPhotoOwner ?: return null
+        if (owner != candidate.destination) return null
+        return dao.findById(owner.userId, candidate.record.clientRecordId)?.takeIf {
+            it.matchesLegacyOwner(owner.userId, label) && it.filePath == candidate.record.filePath &&
+                sessionStore.legacyPhotoOwner == (owner to label)
+        }
+    }
 
     /** 拍摄后待提交的照片。 */
     data class PhotoDraft(
@@ -51,7 +134,9 @@ class AttachmentRepository(
         val shotAt: String,
         val relatedOriginalNo: String? = null,
         val supplementReason: String? = null,
-        val file: File
+        val file: File,
+        val ownerUserId: Long?,
+        val baseUrl: String
     )
 
     sealed interface SubmitOutcome {
@@ -74,11 +159,19 @@ class AttachmentRepository(
     )
 
     fun observePending(bizType: String, bizNo: String): Flow<List<PendingPhotoEntity>> =
-        dao.observeByBiz(bizType, bizNo)
+        sessionStore.photoOwnerFlow.observeOwnedPhotos(emptyList()) { owner ->
+            daoFor(owner.baseUrl).observeByBiz(owner.userId, bizType, bizNo)
+        }
 
-    fun observePendingCount(): Flow<Int> = dao.observePendingCount()
+    fun observePendingCount(): Flow<Int> =
+        sessionStore.photoOwnerFlow.observeOwnedPhotos(0) { owner ->
+            daoFor(owner.baseUrl).observePendingCount(owner.userId)
+        }
 
-    fun observeAllPending(): Flow<List<PendingPhotoEntity>> = dao.observeAll()
+    fun observeAllPending(): Flow<List<PendingPhotoEntity>> =
+        sessionStore.photoOwnerFlow.observeOwnedPhotos(emptyList()) { owner ->
+            daoFor(owner.baseUrl).observeAll(owner.userId)
+        }
 
     /**
      * 提交一张照片。
@@ -99,20 +192,40 @@ class AttachmentRepository(
             relatedOriginalNo = draft.relatedOriginalNo,
             supplementReason = draft.supplementReason,
             filePath = draft.file.absolutePath,
-            ownerUserId = user?.userId,
-            ownerSnapshot = user?.displayLabel
+            ownerUserId = draft.ownerUserId,
+            ownerSnapshot = user?.takeIf { it.userId == draft.ownerUserId }?.displayLabel
         )
+        val owner = draft.ownerUserId?.let { AttachmentUploadOwner(draft.baseUrl, it) }
+        if (owner == null || sessionStore.attachmentSessionId(owner) == null) {
+            return SubmitOutcome.Rejected(record, "服务或账号已切换，或无附件上传权限")
+        }
+        val dao = daoFor(owner.baseUrl)
         dao.upsert(record)
-        return uploadRecord(record)
+        return uploadRecord(record, owner, dao)
     }
 
     /** 手工重试一条待同步记录。 */
-    suspend fun retry(record: PendingPhotoEntity): SubmitOutcome = uploadRecord(record)
+    suspend fun retry(record: PendingPhotoEntity): SubmitOutcome {
+        val owner = sessionStore.photoOwner
+            ?: return SubmitOutcome.Rejected(record, "当前账号无法读取该待同步照片")
+        val dao = daoFor(owner.baseUrl)
+        val owned = currentRecord(record, owner, dao)
+            ?: return SubmitOutcome.Rejected(record, "当前账号无法读取该待同步照片")
+        if (owned.syncStatus == PendingPhotoEntity.STATUS_MANUAL && sessionStore.attachmentSessionId(owner) != null) {
+            clearLegacyReference(owned, owner)
+        }
+        return uploadRecord(owned, owner, dao)
+    }
 
     /** 放弃一条本地记录并删除文件。 */
     suspend fun discard(record: PendingPhotoEntity) {
-        dao.delete(record)
-        photoFiles.delete(record.filePath)
+        val owner = sessionStore.photoOwner ?: return
+        val dao = daoFor(owner.baseUrl)
+        val owned = currentRecord(record, owner, dao) ?: return
+        if (owned.syncStatus in listOf(PendingPhotoEntity.STATUS_MANUAL, PendingPhotoEntity.STATUS_REJECTED)) {
+            clearLegacyReference(owned, owner)
+        }
+        deleteOwnedRecord(owned, owner, dao)
     }
 
     /**
@@ -122,18 +235,22 @@ class AttachmentRepository(
     suspend fun syncPending(): SyncSummary {
         val user = sessionStore.user
             ?: return SyncSummary(skippedReason = "未登录")
-        val userId = user.userId
+        val owner = sessionStore.photoOwner
             ?: return SyncSummary(skippedReason = "当前账号缺少标识")
         if (!user.hasPermission(Perm.ATTACHMENT_UPLOAD)) {
             return SyncSummary(skippedReason = "当前账号没有附件上传权限")
         }
 
-        val rows = dao.claimable(userId)
+        val dao = daoFor(owner.baseUrl)
+        val rows = dao.claimable(owner.userId)
         var confirmed = 0
         var retryable = 0
         var rejected = 0
         rows.forEach { row ->
-            when (uploadRecord(row)) {
+            if (sessionStore.attachmentSessionId(owner) == null) {
+                return SyncSummary(skippedReason = "当前账号已切换或无附件上传权限")
+            }
+            when (uploadRecord(row, owner, dao)) {
                 is SubmitOutcome.Confirmed -> confirmed++
                 is SubmitOutcome.Queued -> retryable++
                 is SubmitOutcome.Rejected -> rejected++
@@ -164,22 +281,72 @@ class AttachmentRepository(
     }
 
     /** 读取本地暂存照片，用于待同步列表的缩略图。 */
-    suspend fun loadLocalBitmap(path: String, maxSide: Int = 800): Bitmap? = withContext(Dispatchers.IO) {
-        if (!photoFiles.exists(path)) return@withContext null
-        runCatching {
-            File(path).inputStream().use { input -> decode(input.readBytes(), maxSide) }
-        }.getOrNull()
+    suspend fun loadLocalBitmap(record: PendingPhotoEntity, maxSide: Int = 800): Bitmap? = withContext(Dispatchers.IO) {
+        val owner = sessionStore.photoOwner ?: return@withContext null
+        val owned = currentRecord(record, owner, daoFor(owner.baseUrl)) ?: return@withContext null
+        val bitmap = readLocalBitmap(owned, maxSide)
+        if (sessionStore.photoOwner == owner) bitmap else {
+            bitmap?.recycle()
+            null
+        }
     }
 
-    private suspend fun uploadRecord(record: PendingPhotoEntity): SubmitOutcome {
+    private fun readLocalBitmap(record: PendingPhotoEntity, maxSide: Int): Bitmap? = runCatching {
+        File(record.filePath).inputStream().use { input -> decode(input.readBytes(), maxSide) }
+    }.getOrNull()
+
+    private suspend fun currentRecord(
+        record: PendingPhotoEntity,
+        owner: AttachmentUploadOwner,
+        dao: PendingPhotoDao
+    ): PendingPhotoEntity? {
+        if (owner.userId != record.ownerUserId || sessionStore.photoOwner != owner) return null
+        return dao.findById(owner.userId, record.clientRecordId)?.takeIf {
+            it.filePath == record.filePath && sessionStore.photoOwner == owner
+        }
+    }
+
+    private suspend fun deleteOwnedRecord(
+        record: PendingPhotoEntity,
+        owner: AttachmentUploadOwner,
+        dao: PendingPhotoDao
+    ) {
+        if (dao.deleteById(owner.userId, record.clientRecordId) > 0) {
+            photoFiles.delete(record.filePath)
+        }
+    }
+
+    private suspend fun uploadRecord(
+        candidate: PendingPhotoEntity,
+        owner: AttachmentUploadOwner,
+        dao: PendingPhotoDao
+    ): SubmitOutcome = transfers.once(owner, candidate.clientRecordId) {
+        val outcome = sendRecord(candidate, owner, dao)
+        if (outcome is SubmitOutcome.Confirmed) {
+            confirmations.emit(PhotoConfirmation(owner, candidate.bizType, candidate.bizNo, candidate.clientRecordId))
+        }
+        outcome
+    }
+
+    private suspend fun sendRecord(
+        candidate: PendingPhotoEntity,
+        owner: AttachmentUploadOwner,
+        dao: PendingPhotoDao
+    ): SubmitOutcome {
+        if (sessionStore.attachmentSessionId(owner) == null) {
+            return SubmitOutcome.Rejected(candidate, "服务或账号已切换，或无附件上传权限")
+        }
+        val record = currentRecord(candidate, owner, dao)
+            ?: return SubmitOutcome.Rejected(candidate, "当前账号无法读取该待同步照片")
         val file = File(record.filePath)
         if (!file.exists()) {
-            dao.delete(record)
+            deleteOwnedRecord(record, owner, dao)
             return SubmitOutcome.Rejected(record, "本地照片文件已丢失，请重新拍摄")
         }
 
         val result = apiData {
             apiClient.service.uploadAttachment(
+                owner = owner,
                 bizType = text(record.bizType),
                 bizNo = text(record.bizNo),
                 stage = text(record.stage),
@@ -202,21 +369,23 @@ class AttachmentRepository(
         val attachment = result.getOrNull()
         if (attachment != null) {
             // 服务器确认后本地记录与文件即可释放；后续以详情接口返回的附件列表为准。
-            dao.delete(record)
-            photoFiles.delete(record.filePath)
+            deleteOwnedRecord(record, owner, dao)
             return SubmitOutcome.Confirmed(attachment)
         }
 
         val error = result.exceptionOrNull()
+        if (error?.cause is AttachmentSessionChanged) {
+            return SubmitOutcome.Queued(record, "当前账号已切换，已保留原服务和账号的待同步照片")
+        }
         val apiError = error as? ApiException
         val message = error?.message ?: "上传失败"
 
         // 权限、阶段、轮次、批次或版本被服务端拒绝属于确定性失败，重试不会变好，标记出来交给人工处理。
         val definite = apiError != null && !apiError.isNetwork && !apiError.isUnauthorized
         val status = if (definite) PendingPhotoEntity.STATUS_REJECTED else PendingPhotoEntity.STATUS_FAILED
-        dao.markFailure(record.clientRecordId, status, message)
+        dao.markFailure(owner.userId, record.clientRecordId, status, message)
 
-        val updated = dao.findById(record.clientRecordId) ?: record
+        val updated = dao.findById(owner.userId, record.clientRecordId) ?: record
         return if (definite) {
             SubmitOutcome.Rejected(updated, message)
         } else {
@@ -245,3 +414,18 @@ class AttachmentRepository(
         val IMAGE_MEDIA_TYPE = "image/jpeg".toMediaType()
     }
 }
+
+internal fun PendingPhotoEntity.matchesLegacyOwner(userId: Long, label: String): Boolean =
+    ownerUserId == userId && label.isNotBlank() && ownerSnapshot == label
+
+/** 已拒绝的旧记录保留原状态；其余必须由用户发起首次重试。 */
+internal fun PendingPhotoEntity.forManualRecovery(): PendingPhotoEntity =
+    if (syncStatus == PendingPhotoEntity.STATUS_REJECTED) this
+    else copy(syncStatus = PendingPhotoEntity.STATUS_MANUAL)
+
+/** 账号切换时取消旧查询，先清除旧结果，再订阅新账号的本地记录。 */
+@OptIn(ExperimentalCoroutinesApi::class)
+internal fun <Owner : Any, T> Flow<Owner?>.observeOwnedPhotos(empty: T, query: (Owner) -> Flow<T>): Flow<T> =
+    distinctUntilChanged().flatMapLatest { owner ->
+        if (owner == null) flowOf(empty) else query(owner).onStart { emit(empty) }
+    }

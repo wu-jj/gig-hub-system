@@ -20,6 +20,7 @@ import java.util.List;
  * @param factoryId            所属工厂
  * @param workshopId           所属车间
  * @param status               采购版本状态
+ * @param currentReceiverId    当前领用责任人
  * @param requesterId          申请维修员
  * @param requesterSnapshot    申请时身份快照
  * @param submittedAt          申请提交时间
@@ -72,6 +73,9 @@ public record PurchaseOrderDTO(
 
         @Schema(description = "申请维修员标识")
         Long requesterId,
+
+        @Schema(description = "当前领用责任人，待交接时为空")
+        Long currentReceiverId,
 
         @Schema(description = "申请时身份快照")
         String requesterSnapshot,
@@ -155,6 +159,7 @@ public record PurchaseOrderDTO(
                 order.getWorkshopId(),
                 order.getStatus().name(),
                 order.getRequesterId(),
+                order.getCurrentReceiverId(),
                 order.getRequesterSnapshot(),
                 order.getSubmittedAt(),
                 null == order.getApprovalResult() ? null : order.getApprovalResult().name(),

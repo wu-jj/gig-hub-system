@@ -5,6 +5,8 @@ server:
       timeout: 1h
 
 spring:
+  config:
+    import: classpath:gig-endpoints.properties
   application:
     name: service-gig-hub
   jackson:
@@ -16,11 +18,9 @@ spring:
       max-request-size: 25MB
   datasource:
     driver-class-name: com.mysql.cj.jdbc.Driver
-    url: jdbc:mysql://localhost:3306/workshop?allowPublicKeyRetrieval=true&useSSL=false&serverTimezone=UTC
+    url: jdbc:mysql://${gig.database.address}/workshop?allowPublicKeyRetrieval=true&useSSL=false&serverTimezone=UTC
     username: admin
     password: Admin@2024!
-#    username: root
-#    password: 1977113a
     type: com.zaxxer.hikari.HikariDataSource
     hikari:
       pool-name: HikariPool

@@ -60,10 +60,13 @@ class LoginViewModel(
         viewModelScope.launch {
             _state.update { it.copy(submitting = true, error = null) }
 
-            val baseUrl = current.baseUrl.trim()
-            if (baseUrl.isNotEmpty() && baseUrl != sessionStore.baseUrl) {
-                sessionStore.saveBaseUrl(baseUrl)
+            val baseUrl = try {
+                SessionStore.normalizeBaseUrl(current.baseUrl)
+            } catch (_: IllegalArgumentException) {
+                _state.update { it.copy(submitting = false, error = "请输入有效的 HTTP(S) 服务地址") }
+                return@launch
             }
+            sessionStore.saveBaseUrl(baseUrl)
 
             val result = authRepository.login(current.username, current.password)
             result.fold(

@@ -25,6 +25,11 @@ data class RepairOrderDto(
     val assignType: String? = null,
     val assigneeId: Long? = null,
     val assigneeSnapshot: String? = null,
+    val currentHandlerId: Long? = null,
+    val currentAssignmentId: Long? = null,
+    val statusChangedAt: String? = null,
+    val escalationLevel: Int? = null,
+    val relatedRepairNo: String? = null,
     val dispatchedAt: String? = null,
     val dispatchedBy: Long? = null,
     val dispatchedSnapshot: String? = null,
@@ -51,7 +56,20 @@ data class RepairOrderDetailDto(
     val waitRecords: List<RepairWaitRecordDto> = emptyList(),
     val attachments: List<AttachmentDto> = emptyList(),
     val events: List<AuditDto> = emptyList(),
-    val timing: RepairTimingDto? = null
+    val timing: RepairTimingDto? = null,
+    val purchaseGroups: List<RepairPurchaseGroupDto> = emptyList(),
+    val assignments: List<RepairAssignmentDto> = emptyList(),
+    val exceptions: List<RepairExceptionDto> = emptyList(),
+    val availableActions: List<String> = emptyList(),
+    val currentHandlerName: String? = null
+)
+
+@Serializable
+data class RepairPurchaseGroupDto(
+    val groupNo: String,
+    val purchaseNo: String,
+    val version: Int,
+    val status: String
 )
 
 /** 维修轮次与主任结论。 */
@@ -99,7 +117,10 @@ data class RepairTimingDto(
     val openWaitMinutes: Long? = null,
     val hasOpenWait: Boolean = false,
     val cycleMinutes: Long? = null,
-    val downtimeMinutes: Long? = null
+    val downtimeMinutes: Long? = null,
+    /** 旧版接口无异常字段，仍可用轮次和独立起止时间识别倒置。 */
+    val abnormal: Boolean = false,
+    val anomalies: List<String> = emptyList()
 )
 
 /** 维修线写动作结果。 */

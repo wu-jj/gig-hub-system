@@ -4,8 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.scxd.gig.app.core.network.ApiException
 import com.scxd.gig.app.core.session.SessionStore
-import com.scxd.gig.app.core.util.Ids
-import com.scxd.gig.app.core.util.TimeUtil
+import com.scxd.gig.app.core.util.PendingRequestIds
 import com.scxd.gig.app.data.local.PendingPhotoEntity
 import com.scxd.gig.app.data.model.PurchaseActionResult
 import com.scxd.gig.app.data.model.PurchaseApproveRequest
@@ -18,13 +17,15 @@ import com.scxd.gig.app.data.model.UserVo
 import com.scxd.gig.app.data.repository.AttachmentRepository
 import com.scxd.gig.app.data.repository.PurchaseRepository
 import com.scxd.gig.app.data.repository.RepairRepository
+import com.scxd.gig.app.ui.common.CaptureRequest
+import com.scxd.gig.app.ui.common.DetailPhotoPage
+import com.scxd.gig.app.ui.common.DetailPhotoSync
 import com.scxd.gig.app.ui.common.Tone
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import java.io.File
 
 /**
  * 采购版本单详情与履约动作。
@@ -41,157 +42,115 @@ class PurchaseDetailViewModel(
 ) : ViewModel() {
 
     data class UiState(
-        val loading: Boolean = true,
+        override val loading: Boolean = true,
         val error: String? = null,
         val detail: PurchaseOrderDetailDto? = null,
-        val pendingPhotos: List<PendingPhotoEntity> = emptyList(),
-        val submitting: Boolean = false,
-        val uploading: Boolean = false,
-        val message: String? = null,
-        val messageTone: Tone = Tone.INFO,
+        override val pendingPhotos: List<PendingPhotoEntity> = emptyList(),
+        override val submitting: Boolean = false,
+        override val uploading: Boolean = false,
+        override val message: String? = null,
+        override val messageTone: Tone = Tone.INFO,
         /** 当前登录身份。放进状态而不是现取会话，保证界面判断与发起请求的是同一个账号。 */
         val user: UserVo? = null
-    ) {
+    ) : DetailPhotoPage<UiState> {
+        override fun updatePhotos(records: List<PendingPhotoEntity>, busy: Boolean, text: String?, tone: Tone) =
+            copy(pendingPhotos = records, uploading = busy, message = text, messageTone = tone)
+
         val order: PurchaseOrderDto? get() = detail?.order
+        val canAct: Boolean get() = order != null && !loading && !uploading && !submitting && error == null
     }
 
     private val _state = MutableStateFlow(UiState(user = sessionStore.user))
     val state: StateFlow<UiState> = _state.asStateFlow()
 
-    private val requestIds = mutableMapOf<String, String>()
+    private val pending = PendingRequestIds<Any>()
+
+    private var generation = 0
+    private val photos = DetailPhotoSync(viewModelScope, _state, attachmentRepository, sessionStore,
+        BIZ_TYPE, purchaseNo, ::load)
 
     init {
-        viewModelScope.launch {
-            attachmentRepository.observePending(BIZ_TYPE, purchaseNo).collect { records ->
-                _state.update { it.copy(pendingPhotos = records) }
-            }
-        }
         load()
     }
 
-    fun refresh() = load()
+    fun refresh() {
+        if (!_state.value.submitting && !_state.value.uploading) load()
+    }
 
     fun consumeMessage() {
         _state.update { it.copy(message = null) }
     }
 
+    /** 只接收最后一次请求。刷新失败后清除旧版本，防止继续展示已失权的操作和数据。 */
     private fun load() {
+        photos.loadingStarted()
+        val token = ++generation
+        _state.update { it.copy(loading = true, error = null) }
         viewModelScope.launch {
-            _state.update { it.copy(loading = it.detail == null, error = null) }
-            repository.detail(purchaseNo)
+            val response = repository.detail(purchaseNo)
+            if (token != generation) return@launch
+            response
                 .onSuccess { detail ->
                     _state.update { it.copy(loading = false, detail = detail, error = null) }
                 }
                 .onFailure { error ->
                     _state.update {
-                        it.copy(loading = false, error = error.message ?: "详情加载失败")
+                        it.copy(loading = false, detail = null, error = error.message ?: "详情加载失败")
                     }
                 }
         }
     }
 
-    // ------------------------------------------------------------------
-    // 照片
-    // ------------------------------------------------------------------
+    /** 上传与重试沿用拍摄时的业务标识，只有服务器确认后才回读原单。 */
+    fun uploadPhoto(path: String, capture: CaptureRequest) = photos.upload(path, capture)
 
-    /** 申请佐证与到货凭证都绑定当前采购版本，版本变了必须刷新后重拍。 */
-    fun uploadPhoto(path: String, stage: String) {
-        val order = _state.value.order ?: return
-        if (_state.value.uploading) return
+    fun retryPending(record: PendingPhotoEntity) = photos.retry(record)
 
-        viewModelScope.launch {
-            _state.update { it.copy(uploading = true, message = null) }
-            val draft = AttachmentRepository.PhotoDraft(
-                bizType = BIZ_TYPE,
-                bizNo = purchaseNo,
-                stage = stage,
-                purchaseVersion = order.version,
-                shotAt = TimeUtil.nowIso(),
-                file = File(path)
-            )
-            val outcome = attachmentRepository.submit(draft)
-            val confirmed = outcome is AttachmentRepository.SubmitOutcome.Confirmed
-            val (text, tone) = when (outcome) {
-                is AttachmentRepository.SubmitOutcome.Confirmed ->
-                    "照片已上传并经服务端确认" to Tone.SUCCESS
-
-                is AttachmentRepository.SubmitOutcome.Queued ->
-                    "网络不可用，照片已暂存本机待同步" to Tone.WARNING
-
-                is AttachmentRepository.SubmitOutcome.Rejected ->
-                    "照片被服务端拒绝：${outcome.message}" to Tone.DANGER
-            }
-            _state.update { it.copy(uploading = false, message = text, messageTone = tone) }
-            if (confirmed) load()
-        }
-    }
-
-    fun retryPending(record: PendingPhotoEntity) {
-        viewModelScope.launch {
-            attachmentRepository.retry(record)
-            load()
-        }
-    }
-
-    fun discardPending(record: PendingPhotoEntity) {
-        viewModelScope.launch { attachmentRepository.discard(record) }
-    }
+    fun discardPending(record: PendingPhotoEntity) = photos.discard(record)
 
     // ------------------------------------------------------------------
     // 业务动作
     // ------------------------------------------------------------------
 
     fun approve(result: String, reason: String?) = withOrder { order ->
-        act("approve", order) { id ->
-            repository.approve(
-                PurchaseApproveRequest(
-                    requestId = id,
-                    purchaseNo = purchaseNo,
-                    businessVersion = order.businessVersion!!,
-                    result = result,
-                    reason = reason?.takeIf { it.isNotBlank() }
-                )
-            )
-        }
+        val request = PurchaseApproveRequest(
+            requestId = "",
+            purchaseNo = purchaseNo,
+            businessVersion = order.businessVersion!!,
+            result = result,
+            reason = reason?.takeIf { it.isNotBlank() }
+        )
+        act(request) { id -> repository.approve(request.copy(requestId = id)) }
     }
 
     fun procure(description: String?) = withOrder { order ->
-        act("procure", order) { id ->
-            repository.procure(
-                PurchaseProcureRequest(
-                    requestId = id,
-                    purchaseNo = purchaseNo,
-                    businessVersion = order.businessVersion!!,
-                    description = description?.takeIf { it.isNotBlank() }
-                )
-            )
-        }
+        val request = PurchaseProcureRequest(
+            requestId = "",
+            purchaseNo = purchaseNo,
+            businessVersion = order.businessVersion!!,
+            description = description?.takeIf { it.isNotBlank() }
+        )
+        act(request) { id -> repository.procure(request.copy(requestId = id)) }
     }
 
     fun arrive(remark: String?) = withOrder { order ->
-        act("arrive", order) { id ->
-            repository.arrive(
-                PurchaseArriveRequest(
-                    requestId = id,
-                    purchaseNo = purchaseNo,
-                    businessVersion = order.businessVersion!!,
-                    remark = remark?.takeIf { it.isNotBlank() }
-                )
-            )
-        }
+        val request = PurchaseArriveRequest(
+            requestId = "",
+            purchaseNo = purchaseNo,
+            businessVersion = order.businessVersion!!,
+            remark = remark?.takeIf { it.isNotBlank() }
+        )
+        act(request) { id -> repository.arrive(request.copy(requestId = id)) }
     }
 
     fun receive(remark: String?) = withOrder { order ->
-        act("receive", order) { id ->
-            repository.receive(
-                PurchaseReceiveRequest(
-                    requestId = id,
-                    purchaseNo = purchaseNo,
-                    businessVersion = order.businessVersion!!,
-                    remark = remark?.takeIf { it.isNotBlank() }
-                )
-            )
-        }
+        val request = PurchaseReceiveRequest(
+            requestId = "",
+            purchaseNo = purchaseNo,
+            businessVersion = order.businessVersion!!,
+            remark = remark?.takeIf { it.isNotBlank() }
+        )
+        act(request) { id -> repository.receive(request.copy(requestId = id)) }
     }
 
     /**
@@ -206,10 +165,9 @@ class PurchaseDetailViewModel(
             fail("单据信息不完整，请刷新后重试")
             return
         }
-        if (_state.value.submitting) return
-
+        if (!_state.value.canAct) return
+        _state.update { it.copy(submitting = true, message = null) }
         viewModelScope.launch {
-            _state.update { it.copy(submitting = true, message = null) }
             repairRepository.detail(repairNo).fold(
                 onSuccess = { detail ->
                     _state.update { it.copy(submitting = false) }
@@ -251,27 +209,26 @@ class PurchaseDetailViewModel(
     }
 
     private fun act(
-        key: String,
-        order: PurchaseOrderDto,
+        command: Any,
         block: suspend (String) -> Result<PurchaseActionResult>
     ) {
-        if (_state.value.submitting) return
-        val idKey = "$key-$purchaseNo-${order.businessVersion}"
-
+        if (!_state.value.canAct) return
+        _state.update { it.copy(submitting = true, message = null) }
         viewModelScope.launch {
-            _state.update { it.copy(submitting = true, message = null) }
-            val requestId = requestIds.getOrPut(idKey) { Ids.requestId() }
+            val requestId = pending.forCommand(command)
 
             block(requestId).fold(
                 onSuccess = {
-                    requestIds.remove(idKey)
+                    pending.clear()
                     _state.update {
                         it.copy(submitting = false, message = "操作成功", messageTone = Tone.SUCCESS)
                     }
                     load()
                 },
                 onFailure = { error ->
-                    if ((error as? ApiException)?.needsRefresh == true) requestIds.remove(idKey)
+                    // 首位审批人已处理、版本过期或权限变更后，回读原单再开放操作。
+                    val refresh = error is ApiException && (error.needsRefresh || error.isForbidden)
+                    if (refresh) pending.clear()
                     _state.update {
                         it.copy(
                             submitting = false,
@@ -279,6 +236,7 @@ class PurchaseDetailViewModel(
                             messageTone = Tone.DANGER
                         )
                     }
+                    if (refresh) load()
                 }
             )
         }

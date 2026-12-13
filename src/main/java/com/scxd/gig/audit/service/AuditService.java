@@ -42,11 +42,20 @@ public class AuditService {
      */
     @Transactional
     public BizEvent record(AuditCommand command) {
+        return persist(command, currentOperatorService.current());
+    }
+
+    /** 仅用于定时任务等内部入口，不从请求体推断系统身份。 */
+    @Transactional
+    public BizEvent recordSystem(AuditCommand command) {
+        return persist(command, null);
+    }
+
+    private BizEvent persist(AuditCommand command, OperatorContext operator) {
         if (null == command || null == command.businessType()
                 || !StringUtils.hasText(command.businessNo()) || !StringUtils.hasText(command.action())) {
             throw new ServiceException("审计事件必须包含业务域、业务单号与动作标识");
         }
-        OperatorContext operator = currentOperatorService.current();
         BizEvent event = BizEvent.of(sequenceService.nextOperationNo(), command, operator);
         return bizEventRepository.save(event);
     }

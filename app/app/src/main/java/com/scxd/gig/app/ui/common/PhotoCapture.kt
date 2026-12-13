@@ -6,88 +6,105 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
 import com.scxd.gig.app.ui.navigation.Routes
-import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 
-/**
- * 一次拍照请求。
- * caption 是页面标题；machineCode 为空表示该阶段不需要编号水印；
- * machineLabel 是水印里对编号的称呼，设备报修写"机台"，检具报修写"工位"。
- */
+/** 拍照时确定的上传目标，返回后沿用原阶段、批次、轮次或采购版本。 */
+@Serializable
 data class CaptureRequest(
     val caption: String,
+    val stage: String,
     val machineCode: String? = null,
-    val machineLabel: String = "机台"
+    val machineLabel: String = "机台",
+    val uploadMachineCode: String? = machineCode,
+    val roundNo: Int? = null,
+    val dispatchNo: Int? = null,
+    val purchaseVersion: Int? = null,
+    val relatedOriginalNo: String? = null,
+    val supplementReason: String? = null,
+    val ownerUserId: Long? = null
 )
 
-/**
- * 拍照入口。
- *
- * 拍照页只负责出图和烧水印，成品路径通过 savedStateHandle 交回发起页；
- * 上传、暂存与"待同步"展示都留在发起页，这样发起页能立刻刷新附件列表。
- *
- * 用法：按钮里把 request 置成非空，权限与跳转都在这里处理。
- */
+private const val CAPTURE_REQUEST = "capture_request"
+
+/** 保存拍照目标之前，清除上次返回的结果，确保一次快门只交付一个结果。 */
+internal fun SavedStateHandle.prepareCapture(request: CaptureRequest) {
+    this[Routes.RESULT_CAPTURED_PATH] = null
+    this[CAPTURE_REQUEST] = Json.encodeToString(CaptureRequest.serializer(), request)
+}
+
+private fun SavedStateHandle.captureRequest(): CaptureRequest? =
+    get<String>(CAPTURE_REQUEST)?.let { Json.decodeFromString(CaptureRequest.serializer(), it) }
+
+internal fun SavedStateHandle.consumeCapture(path: String): CaptureRequest? {
+    if (get<String>(Routes.RESULT_CAPTURED_PATH) != path) return null
+    val request = captureRequest()
+    this[Routes.RESULT_CAPTURED_PATH] = null
+    remove<String>(CAPTURE_REQUEST)
+    return request
+}
+
+/** 权限、相机和上传回调共用发起页面的栈项，页面离开组合后仍能交付同一次拍摄。 */
 @Composable
-fun PhotoCaptureHost(
+fun rememberPhotoCaptureLauncher(
     navController: NavHostController,
-    request: CaptureRequest?,
-    onRequestConsumed: () -> Unit,
-    onCaptured: (String) -> Unit,
+    sourceEntry: NavBackStackEntry,
+    onCaptured: (String, CaptureRequest) -> Unit,
     onPermissionDenied: () -> Unit
-) {
+): (CaptureRequest) -> Unit {
     val context = LocalContext.current
-    val pending = remember { mutableStateOf<CaptureRequest?>(null) }
+    val handle = sourceEntry.savedStateHandle
+    val deliverPhoto = rememberUpdatedState(onCaptured)
+    val permissionDenied = rememberUpdatedState(onPermissionDenied)
+
+    fun openCamera(request: CaptureRequest) {
+        if (navController.currentBackStackEntry != sourceEntry) return
+        navController.navigate(Routes.capture(request.caption, request.machineCode, request.machineLabel))
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        val current = pending.value
-        pending.value = null
-        onRequestConsumed()
-        when {
-            granted && current != null ->
-                navController.navigate(
-                    Routes.capture(current.caption, current.machineCode, current.machineLabel)
-                )
-
-            !granted -> onPermissionDenied()
-            else -> Unit
-        }
-    }
-
-    LaunchedEffect(request) {
-        val current = request ?: return@LaunchedEffect
-        val granted = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.CAMERA
-        ) == PackageManager.PERMISSION_GRANTED
-
         if (granted) {
-            onRequestConsumed()
-            navController.navigate(
-                Routes.capture(current.caption, current.machineCode, current.machineLabel)
-            )
+            handle.captureRequest()?.let(::openCamera)
         } else {
-            pending.value = current
-            permissionLauncher.launch(Manifest.permission.CAMERA)
+            handle.remove<String>(CAPTURE_REQUEST)
+            permissionDenied.value()
         }
     }
 
-    // 拍照页 popBackStack 前把成品路径写进发起页的 savedStateHandle，回到本页时取走。
-    val savedStateHandle = navController.currentBackStackEntry?.savedStateHandle
-    LaunchedEffect(savedStateHandle) {
-        val handle = savedStateHandle ?: return@LaunchedEffect
-        handle.getStateFlow<String?>(Routes.RESULT_CAPTURED_PATH, null)
-            .filter { !it.isNullOrBlank() }
-            .collect { path ->
-                handle[Routes.RESULT_CAPTURED_PATH] = null
-                onCaptured(path.orEmpty())
+    LaunchedEffect(sourceEntry) {
+        sourceEntry.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            handle.getStateFlow<String?>(Routes.RESULT_CAPTURED_PATH, null).filterNotNull().collect { path ->
+                if (path.isNotBlank()) {
+                    handle.consumeCapture(path)?.let { request -> deliverPhoto.value(path, request) }
+                }
             }
+        }
+    }
+
+    return { request ->
+        if (navController.currentBackStackEntry == sourceEntry) {
+            handle.prepareCapture(request)
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.CAMERA
+            ) == PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                openCamera(request)
+            } else {
+                permissionLauncher.launch(Manifest.permission.CAMERA)
+            }
+        }
     }
 }

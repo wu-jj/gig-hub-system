@@ -18,6 +18,8 @@ import java.time.LocalDate;
  * @param keyword        单号、机台号或对象名称关键词
  * @param dispatchedFrom 报修日期起（含）
  * @param dispatchedTo   报修日期止（含）
+ * @param excludeWaitAccept 按主单状态排除待接单，兼容旧版客户端
+ * @param personalScope 本人任务范围，人员身份由服务端取得
  */
 @Schema(description = "维修单列表查询条件")
 public record RepairQueryCommand(
@@ -49,6 +51,14 @@ public record RepairQueryCommand(
         LocalDate dispatchedFrom,
 
         @Schema(description = "报修日期止")
-        LocalDate dispatchedTo
+        LocalDate dispatchedTo,
+
+        @Schema(description = "排除待接单")
+        Boolean excludeWaitAccept,
+
+        @Schema(description = "本人任务范围：GENERAL 全部参与、INBOX 待接、ASSIGNED 已接")
+        PersonalScope personalScope
 ) {
+    /** 协作接单独立于主单状态。未指定时沿用常规列表筛选。 */
+    public enum PersonalScope { GENERAL, INBOX, ASSIGNED }
 }

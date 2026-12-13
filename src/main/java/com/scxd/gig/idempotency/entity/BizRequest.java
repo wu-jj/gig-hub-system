@@ -53,9 +53,14 @@ public class BizRequest {
         record.operatorId = operatorId;
         record.createdTime = TimeUtil.now();
         if (null != result) {
-            record.businessNo = result.businessNo();
-            record.resultJson = JsonUtil.writeAsString(result);
+            record.complete(result);
         }
         return record;
+    }
+
+    /** 写入动作首次成功的业务编号和响应快照。 */
+    public void complete(IdempotentResult result) {
+        businessNo = result.businessNo();
+        resultJson = JsonUtil.writeAsString(result);
     }
 }

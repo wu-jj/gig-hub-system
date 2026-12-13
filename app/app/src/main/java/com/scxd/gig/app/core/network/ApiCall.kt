@@ -36,7 +36,7 @@ suspend fun <T : Any> apiData(block: suspend () -> Response<ApiEnvelope<T>>): Re
  * 调用不返回业务数据的接口（登出、已读回执等）。
  * 后端 Response.success() 的 data 为 null，这里只校验状态与业务码。
  */
-suspend fun apiEmpty(block: suspend () -> Response<ApiEnvelope<*>>): Result<Unit> {
+suspend fun <T> apiEmpty(block: suspend () -> Response<ApiEnvelope<T>>): Result<Unit> {
     return try {
         val response = block()
         val body = response.body()

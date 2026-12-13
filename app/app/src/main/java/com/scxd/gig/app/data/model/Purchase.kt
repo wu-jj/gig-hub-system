@@ -15,6 +15,8 @@ data class PurchaseOrderDto(
     val status: String? = null,
     val requesterId: Long? = null,
     val requesterSnapshot: String? = null,
+    /** 主修人变更后，原申请人记录不变，当前领用人随主修转移。 */
+    val currentReceiverId: Long? = null,
     val submittedAt: String? = null,
     val approvalResult: String? = null,
     val approvalReason: String? = null,

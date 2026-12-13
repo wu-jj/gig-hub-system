@@ -25,16 +25,19 @@ class AuthRepository(
     val isLoggedIn: Boolean get() = !sessionStore.sessionId.isNullOrBlank() && sessionStore.user != null
 
     suspend fun login(username: String, password: String): Result<UserVo> {
+        val baseUrl = sessionStore.baseUrl
         val result = apiData { apiClient.service.login(LoginRequest(username.trim(), password)) }
         val user = result.getOrNull()
             ?: return Result.failure(result.exceptionOrNull() ?: ApiException(0, "登录失败"))
 
-        val sessionId = sessionStore.sessionId
+        val sessionId = sessionStore.sessionIdFor(baseUrl)
         if (sessionId.isNullOrBlank()) {
             // 会话 ID 缺失说明响应头被中间件吃掉，继续使用会让后续每个请求都 401。
             return Result.failure(ApiException(401, "未获取到会话标识，请检查服务端会话配置"))
         }
-        sessionStore.saveSession(sessionId, user)
+        if (!sessionStore.saveSession(baseUrl, sessionId, user)) {
+            return Result.failure(ApiException(401, "登录会话已变更，请重新登录"))
+        }
         return Result.success(user)
     }
 

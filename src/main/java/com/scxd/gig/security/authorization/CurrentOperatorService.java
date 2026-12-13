@@ -29,6 +29,13 @@ public class CurrentOperatorService {
 
     public OperatorContext current() {
         Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        return resolve(authentication, ClientType.current());
+    }
+
+    /**
+     * 用安全过滤器传入的认证信息和请求端加载实时业务身份。
+     */
+    public OperatorContext resolve(Authentication authentication, ClientType clientType) {
         if (authentication == null || !(authentication.getPrincipal() instanceof UserPrincipal principal)) {
             throw new ForbiddenException("当前会话无效，请重新登录");
         }
@@ -37,7 +44,6 @@ public class CurrentOperatorService {
         if (!user.isEnabled()) {
             throw new ForbiddenException("账号已停用，不能继续办理业务");
         }
-        ClientType clientType = ClientType.current();
         if (!user.allowsClient(clientType)) {
             throw new ForbiddenException("当前账号无该端使用权限");
         }
@@ -50,7 +56,7 @@ public class CurrentOperatorService {
         }
         String displayName = user.displayLabel();
         return new OperatorContext(user.getId(), user.getUsername(), user.getEmployeeNo(), displayName,
-                user.getFactoryId(), user.getWorkshopId(), roles, clientType.name());
+                user.getFactoryId(), user.getWorkshopId(), roles, clientType.name(), Set.copyOf(user.getAuthorityCodes(user.getRoles())));
     }
 
     private BizRole toBizRole(RoleInfo roleInfo) {

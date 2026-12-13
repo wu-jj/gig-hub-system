@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.scxd.gig.app.data.local.PendingPhotoEntity
 import com.scxd.gig.app.data.repository.AttachmentRepository
 import com.scxd.gig.app.ui.common.Tone
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -23,6 +24,8 @@ class PendingPhotosViewModel(
 
     data class UiState(
         val records: List<PendingPhotoEntity> = emptyList(),
+        val legacyPhotos: List<AttachmentRepository.LegacyPhoto> = emptyList(),
+        val recovering: Boolean = false,
         val loaded: Boolean = false,
         val syncing: Boolean = false,
         val message: String? = null,
@@ -39,6 +42,11 @@ class PendingPhotosViewModel(
     val state: StateFlow<UiState> = _state.asStateFlow()
 
     init {
+        viewModelScope.launch {
+            attachmentRepository.observeLegacyPhotos().collect { legacyPhotos ->
+                _state.update { it.copy(legacyPhotos = legacyPhotos) }
+            }
+        }
         viewModelScope.launch {
             attachmentRepository.observeAllPending().collect { records ->
                 _state.update { it.copy(records = records, loaded = true) }
@@ -87,6 +95,35 @@ class PendingPhotosViewModel(
                     "照片被服务端拒绝：${outcome.message}" to Tone.DANGER
             }
             _state.update { it.copy(syncing = false, message = text, messageTone = tone) }
+        }
+    }
+
+    fun recoverLegacyPhoto(photo: AttachmentRepository.LegacyPhoto) {
+        if (_state.value.recovering) return
+        viewModelScope.launch {
+            _state.update { it.copy(recovering = true, message = null) }
+            val result = try {
+                attachmentRepository.recoverLegacyPhoto(photo)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                Result.failure(failure)
+            }
+            _state.update {
+                it.copy(
+                    recovering = false,
+                    message = if (result.isSuccess) {
+                        if (photo.record.syncStatus == PendingPhotoEntity.STATUS_REJECTED) {
+                            "已恢复到当前服务，照片保留原拒绝状态"
+                        } else {
+                            "已恢复到当前服务，请在列表中手动重试"
+                        }
+                    } else {
+                        result.exceptionOrNull()?.message ?: "恢复失败，请重试"
+                    },
+                    messageTone = if (result.isSuccess) Tone.SUCCESS else Tone.WARNING
+                )
+            }
         }
     }
 
