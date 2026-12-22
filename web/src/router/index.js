@@ -165,6 +165,24 @@ function canEnter(auth, meta = {}) {
     (!meta.accessible || meta.accessible(auth))
 }
 
+// 侧边栏分组：按原型组织导航层级，只影响展示，不改变 canEnter 的入口权限判断。
+const MENU_GROUPS = [
+  { key: 'workbench', title: '工作中心', names: ['Workbench', 'MessageList', 'TodoList'] },
+  { key: 'debug', title: '调试管理', names: ['DebugOrderList', 'InspectionPool'] },
+  { key: 'repair', title: '维修管理', names: ['RepairOrderList'] },
+  { key: 'purchase', title: '采购管理', names: ['PurchaseOrderList'] },
+  { key: 'monitor', title: '统计与领导', names: ['Reports', 'WorkflowMonitor', 'WorkflowSchedule'] },
+  { key: 'basic', title: '基础资料', names: ['Organization', 'Catalog'] },
+  { key: 'system', title: '系统管理', names: ['AccountList', 'RoleList', 'AuditQuery'] }
+]
+
+// 角标数据源 key，与 AppLayout 的 badgeValues 对应；无角标的菜单不返回该字段。
+const MENU_BADGES = {
+  MessageList: 'message',
+  TodoList: 'todo',
+  PurchaseOrderList: 'purchaseApproval'
+}
+
 // 侧边栏菜单：按当前账号权限过滤，隐藏详情类路由。
 export function menuItems() {
   const auth = useAuthStore()
@@ -173,6 +191,25 @@ export function menuItems() {
     if (child.meta?.hidden) return false
     return canEnter(auth, child.meta)
   })
+}
+
+// 侧边栏分组菜单：在 menuItems 的权限过滤结果上按分组归类，空分组不展示。
+export function menuGroups() {
+  const visible = menuItems()
+  return MENU_GROUPS
+    .map((group) => ({
+      key: group.key,
+      title: group.title,
+      items: group.names
+        .map((name) => visible.find((child) => child.name === name))
+        .filter(Boolean)
+        .map((child) => ({
+          path: `/${child.path}`,
+          title: child.meta?.title ?? '',
+          badge: MENU_BADGES[child.name]
+        }))
+    }))
+    .filter((group) => group.items.length > 0)
 }
 
 export default router

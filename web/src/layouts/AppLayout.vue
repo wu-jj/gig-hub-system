@@ -122,13 +122,22 @@ function badgeText(key) {
   return value > 99 ? '99+' : String(value)
 }
 
+// 详情页归属到对应列表菜单，例如 /debug/orders/xxx 仍高亮「调试单」；
+// 菜单路径存在父子前缀重叠（/workflow 与 /workflow/monitor）时，只高亮最长匹配项。
+const activePath = computed(() => {
+  const matched = groups.value
+    .flatMap((group) => group.items.map((item) => item.path))
+    .filter((path) => route.path === path || route.path.startsWith(path + '/'))
+    .sort((a, b) => b.length - a.length)
+  return matched[0] ?? null
+})
+
 function isActive(path) {
-  // 详情页归属到对应列表菜单，例如 /debug/orders/xxx 仍高亮「调试工单」。
-  return route.path === path || route.path.startsWith(path + '/')
+  return activePath.value === path
 }
 
 function activeGroupKey() {
-  return groups.value.find((group) => group.items.some((item) => isActive(item.path)))?.key ?? null
+  return groups.value.find((group) => group.items.some((item) => item.path === activePath.value))?.key ?? null
 }
 
 function readOpenGroups() {

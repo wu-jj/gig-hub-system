@@ -71,10 +71,10 @@ security:
 
 storage:
   minio:
-    enabled: ${MINIO_ENABLED:false}
-    endpoint: ${MINIO_ENDPOINT:}
-    bucket: ${MINIO_BUCKET:}
-    access-key: ${MINIO_ACCESS_KEY:}
-    secret-key: ${MINIO_SECRET_KEY:}
-    region: ${MINIO_REGION:}
-    presign-expiry-seconds: ${MINIO_PRESIGN_EXPIRY_SECONDS:900}
+    enabled: true
+    endpoint: http://139.224.192.173:9000
+    bucket: gig
+    access-key: a015f12be8cabeb9d504c858
+    secret-key: f21546ec2e42511e2556050cff2e852f5133ef7851b8fc6e4cac737e8f3fcb7e
+    region: cn-shanghai
+    presign-expiry-seconds: 900
