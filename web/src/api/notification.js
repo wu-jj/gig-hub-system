@@ -14,6 +14,7 @@ export function readMessages(messageNos) {
   return http.post('/message/read', { messageNos })
 }
 
-export function queryTodos(body, page, size) {
-  return http.post('/todo/query', pageBody(body, page, size))
+// config 可选，用于侧边栏角标这类静默查询（失败不弹全局提示）。
+export function queryTodos(body, page, size, config) {
+  return http.post('/todo/query', pageBody(body, page, size), config)
 }

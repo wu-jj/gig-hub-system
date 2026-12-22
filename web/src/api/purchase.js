@@ -22,8 +22,9 @@ export function receivePurchase(command) {
   return http.post('/purchase/receive', command)
 }
 
-export function queryPurchases(body, page, size) {
-  return http.post('/purchase/query', pageBody(body, page, size))
+// config 可选，用于侧边栏角标这类静默查询（失败不弹全局提示）。
+export function queryPurchases(body, page, size, config) {
+  return http.post('/purchase/query', pageBody(body, page, size), config)
 }
 
 export function purchaseDetail(purchaseNo) {
