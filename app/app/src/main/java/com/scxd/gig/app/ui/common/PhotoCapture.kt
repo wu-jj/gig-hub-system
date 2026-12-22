@@ -32,7 +32,9 @@ data class CaptureRequest(
     val purchaseVersion: Int? = null,
     val relatedOriginalNo: String? = null,
     val supplementReason: String? = null,
-    val ownerUserId: Long? = null
+    val ownerUserId: Long? = null,
+    /** 成片后写入快门时间，页面恢复时仍沿用水印中的时间。 */
+    val shotAt: String? = null
 )
 
 private const val CAPTURE_REQUEST = "capture_request"
@@ -45,6 +47,13 @@ internal fun SavedStateHandle.prepareCapture(request: CaptureRequest) {
 
 private fun SavedStateHandle.captureRequest(): CaptureRequest? =
     get<String>(CAPTURE_REQUEST)?.let { Json.decodeFromString(CaptureRequest.serializer(), it) }
+
+/** 先补齐拍摄信息，再发布路径，避免详情页抢先消费未带时间的结果。 */
+internal fun SavedStateHandle.completeCapture(path: String, shotAt: String) {
+    val request = captureRequest() ?: return
+    this[CAPTURE_REQUEST] = Json.encodeToString(CaptureRequest.serializer(), request.copy(shotAt = shotAt))
+    this[Routes.RESULT_CAPTURED_PATH] = path
+}
 
 internal fun SavedStateHandle.consumeCapture(path: String): CaptureRequest? {
     if (get<String>(Routes.RESULT_CAPTURED_PATH) != path) return null

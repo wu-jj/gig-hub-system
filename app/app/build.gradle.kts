@@ -14,18 +14,34 @@ val endpointsFile = rootProject.layout.projectDirectory.file("../src/main/resour
 val endpoints = Properties().apply {
     providers.fileContents(endpointsFile).asText.get().reader().use { load(it) }
 }
-val configuredApiBase = (providers.gradleProperty("gigApiBase").orNull
-    ?: providers.environmentVariable("GIG_API_BASE").orNull
-    ?: endpoints.getProperty("gig.android.api-base-url")).orEmpty().trim()
-val apiUri = requireNotNull(runCatching { URI(configuredApiBase) }.getOrNull()) {
-    "Android API 地址格式无效"
+
+/** 车间版只认项目指定的 HTTPS 地址，避免把开发机的临时覆盖值带进安装包。 */
+fun apiBaseUrl(value: String?, release: Boolean): String {
+    val uri = requireNotNull(runCatching { URI(value.orEmpty().trim()) }.getOrNull()) {
+        "Android API 地址格式无效"
+    }
+    require(uri.scheme in listOf("http", "https") && uri.host != null &&
+            (uri.port == -1 || uri.port in 1..65535) &&
+            uri.userInfo == null && uri.query == null && uri.fragment == null) {
+        "Android API 地址必须是完整的 HTTP(S) URL，且不能包含账号、查询参数或片段"
+    }
+    if (release) {
+        val host = uri.host.lowercase()
+        require(uri.scheme == "https" && !host.startsWith("127.") &&
+                host !in setOf("localhost", "10.0.2.2", "0.0.0.0", "[::1]")) {
+            "车间版须使用手机可访问的 HTTPS 服务地址"
+        }
+    }
+    return uri.toASCIIString().trimEnd('/') + "/"
 }
-require(apiUri.scheme in listOf("http", "https") && apiUri.host != null &&
-    (apiUri.port == -1 || apiUri.port in 1..65535) &&
-    apiUri.userInfo == null && apiUri.query == null && apiUri.fragment == null) {
-    "Android API 地址必须是完整的 HTTP(S) URL，且不能包含账号、查询参数或片段"
-}
-val apiBase = apiUri.toASCIIString().trimEnd('/') + "/"
+
+val releaseApiBase = apiBaseUrl(endpoints.getProperty("gig.android.api-base-url"), release = true)
+val debugApiBase = apiBaseUrl(
+    providers.gradleProperty("gigApiBase").orNull
+        ?: providers.environmentVariable("GIG_API_BASE").orNull
+        ?: endpoints.getProperty("gig.android.debug-api-base-url"),
+    release = false
+)
 
 android {
     namespace = "com.scxd.gig.app"
@@ -35,19 +51,20 @@ android {
         applicationId = "com.scxd.gig.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 4
+        versionName = "1.0.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        buildConfigField("String", "API_BASE_URL", "\"$apiBase\"")
     }
 
     buildTypes {
         debug {
+            buildConfigField("String", "API_BASE_URL", "\"$debugApiBase\"")
             isMinifyEnabled = false
         }
         release {
+            buildConfigField("String", "API_BASE_URL", "\"$releaseApiBase\"")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")

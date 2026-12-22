@@ -51,7 +51,7 @@ class SessionStore(private val context: Context) {
     /** 供 OkHttp 拦截器同步读取的会话 ID；空表示未登录。 */
     val sessionId: String? get() = identity.value.sessionId
 
-    /** 当前服务地址，可在登录页调整；必须以 / 结尾。 */
+    /** 当前服务地址以 / 结尾，只有调试版允许在登录页调整。 */
     val baseUrl: String get() = identity.value.baseUrl
 
     /** 最近一次登录返回的账号信息。 */
@@ -94,7 +94,10 @@ class SessionStore(private val context: Context) {
     /** 构建默认值变更时弃用旧地址和会话，使升级安装也能切换服务。 */
     suspend fun load() {
         val prefs = context.sessionDataStore.data.first()
-        if (prefs[KEY_BUILD_BASE_URL] != buildBaseUrl) {
+        val savedBaseUrl = prefs[KEY_BASE_URL] ?: buildBaseUrl
+        // 车间版不可沿用调试地址，更不能把原有会话发送到其他服务器。
+        if (!canRestoreSession(prefs[KEY_BUILD_BASE_URL], savedBaseUrl)) {
+            identity.value = Identity()
             context.sessionDataStore.edit {
                 it.remove(KEY_BASE_URL)
                 it.remove(KEY_SESSION_ID)
@@ -104,7 +107,7 @@ class SessionStore(private val context: Context) {
             return
         }
         identity.value = Identity(
-            prefs[KEY_BASE_URL] ?: buildBaseUrl,
+            savedBaseUrl,
             prefs[KEY_SESSION_ID],
             prefs[KEY_USER]?.let { decodeUser(it) }
         )
@@ -133,8 +136,9 @@ class SessionStore(private val context: Context) {
         }
     }
 
-    suspend fun saveBaseUrl(url: String) {
-        val normalized = normalizeBaseUrl(url)
+    /** 调试版切换服务时同步清空旧会话，车间版始终沿用打包时的地址。 */
+    internal suspend fun saveBaseUrl(url: String) {
+        val normalized = loginBaseUrl(url)
         if (normalized == baseUrl) return
         identity.value = Identity(baseUrl = normalized)
         context.sessionDataStore.edit { prefs ->
@@ -184,6 +188,14 @@ class SessionStore(private val context: Context) {
         private val KEY_BASE_URL: Preferences.Key<String> = stringPreferencesKey("base_url")
 
         private val KEY_BUILD_BASE_URL = stringPreferencesKey("build_base_url")
+
+        /** 构建地址变化或车间版残留其他服务的会话时，必须重新登录。 */
+        internal fun canRestoreSession(previousBuild: String?, saved: String): Boolean =
+            previousBuild == buildBaseUrl && (BuildConfig.DEBUG || saved == buildBaseUrl)
+
+        /** 车间版忽略手动输入，即使旧界面保留了调试地址也不会发往该地址。 */
+        internal fun loginBaseUrl(input: String): String =
+            if (BuildConfig.DEBUG) normalizeBaseUrl(input) else buildBaseUrl
 
         /** 补齐协议与结尾斜杠，避免 Retrofit 因 baseUrl 不以 / 结尾直接抛错。 */
         fun normalizeBaseUrl(input: String): String {

@@ -2,7 +2,6 @@ package com.scxd.gig.app.ui.common
 
 import com.scxd.gig.app.core.session.AttachmentUploadOwner
 import com.scxd.gig.app.core.session.SessionStore
-import com.scxd.gig.app.core.util.TimeUtil
 import com.scxd.gig.app.data.local.PendingPhotoEntity
 import com.scxd.gig.app.data.repository.AttachmentRepository
 import com.scxd.gig.app.data.repository.AttachmentRepository.SubmitOutcome
@@ -56,6 +55,20 @@ internal class PhotoFeedback {
     }
 }
 
+/** 按原拍摄目标生成上传草稿，缺少快门时间时不能用同步时间冒充拍摄时间。 */
+internal fun CaptureRequest.toPhotoDraft(
+    path: String, type: String, number: String, baseUrl: String
+): AttachmentRepository.PhotoDraft? {
+    val capturedAt = shotAt?.takeIf { it.isNotBlank() } ?: return null
+    return AttachmentRepository.PhotoDraft(
+        bizType = type, bizNo = number, stage = stage,
+        roundNo = roundNo, dispatchNo = dispatchNo, purchaseVersion = purchaseVersion,
+        machineCode = uploadMachineCode, relatedOriginalNo = relatedOriginalNo,
+        supplementReason = supplementReason, shotAt = capturedAt, file = File(path),
+        ownerUserId = ownerUserId, baseUrl = baseUrl
+    )
+}
+
 /** 本机队列仅用于显示待同步状态，只有当前账号当前原单的确认事件才触发详情回读。 */
 internal class DetailPhotoSync<S : DetailPhotoPage<S>>(
     private val scope: CoroutineScope,
@@ -99,16 +112,13 @@ internal class DetailPhotoSync<S : DetailPhotoPage<S>>(
     private fun idle(): Boolean = state.value.let { !it.loading && !it.submitting && !it.uploading }
 
     fun upload(path: String, capture: CaptureRequest) {
-        // 从相机返回可能同时触发 ON_RESUME 刷新，不能因详情正在读取而丢失快门结果。
-        transfer {
-            repository.submit(AttachmentRepository.PhotoDraft(
-                bizType = type, bizNo = number, stage = capture.stage,
-                roundNo = capture.roundNo, dispatchNo = capture.dispatchNo,
-                purchaseVersion = capture.purchaseVersion, machineCode = capture.uploadMachineCode,
-                relatedOriginalNo = capture.relatedOriginalNo, supplementReason = capture.supplementReason,
-                shotAt = TimeUtil.nowIso(), file = File(path), ownerUserId = capture.ownerUserId, baseUrl = baseUrl
-            ))
+        val draft = capture.toPhotoDraft(path, type, number, baseUrl)
+        if (draft == null) {
+            state.update { it.updatePhotos(text = "照片缺少拍摄时间，请重新拍摄", tone = Tone.DANGER) }
+            return
         }
+        // 从相机返回可能同时触发 ON_RESUME 刷新，不能因详情正在读取而丢失快门结果。
+        transfer { repository.submit(draft) }
     }
 
     fun retry(record: PendingPhotoEntity) {

@@ -24,6 +24,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.scxd.gig.app.BuildConfig
 import com.scxd.gig.app.core.constant.PermNames
 import com.scxd.gig.app.ui.common.ConfirmDialog
 import com.scxd.gig.app.ui.common.GigTopBar
@@ -116,17 +117,20 @@ fun ProfileScreen(
                 TextButton(onClick = onPendingPhotos) { Text("查看待同步照片") }
             }
 
-            SectionCard(title = "服务地址") {
-                Text(
-                    text = state.baseUrl,
-                    style = MaterialTheme.typography.bodyMedium
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "地址在登录页修改。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            // 只有开发调试版可以切换服务，车间版不展示地址或修改提示。
+            if (BuildConfig.DEBUG) {
+                SectionCard(title = "服务地址") {
+                    Text(
+                        text = state.baseUrl,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "地址在登录页修改。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
 
             NoticeBanner(

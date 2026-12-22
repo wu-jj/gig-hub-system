@@ -13,7 +13,7 @@ import java.util.concurrent.TimeUnit
 /**
  * Retrofit 客户端。
  *
- * 服务地址允许在登录页调整，所以这里按 baseUrl 缓存实例：地址变了才重建，
+ * 调试版允许在登录页切换服务，按 baseUrl 缓存实例，地址变了才重建，
  * 避免每次请求都新建连接池。
  */
 class ApiClient(private val sessionStore: SessionStore) {

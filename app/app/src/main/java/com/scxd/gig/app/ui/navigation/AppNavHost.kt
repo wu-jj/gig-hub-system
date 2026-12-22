@@ -30,6 +30,7 @@ import com.scxd.gig.app.data.repository.InboxSnapshot
 import com.scxd.gig.app.data.repository.receiptType
 import com.scxd.gig.app.ui.camera.CaptureScreen
 import com.scxd.gig.app.ui.common.WorkerOrderListMode
+import com.scxd.gig.app.ui.common.completeCapture
 import com.scxd.gig.app.ui.common.containerFactory
 import com.scxd.gig.app.ui.debug.DebugCreateScreen
 import com.scxd.gig.app.ui.debug.DebugCreateViewModel
@@ -656,10 +657,10 @@ private fun WorkshopDestinations(
                 machineCode = entry.arguments?.getString(Routes.ARG_MACHINE_CODE),
                 machineLabel = entry.arguments?.getString(Routes.ARG_MACHINE_LABEL) ?: "机台",
                 photoFiles = container.photoFiles,
-                onCaptured = { path ->
+                onCaptured = { path, shotAt ->
                     // 相机已退出时忽略迟到的回调，防止覆盖其他栈项的拍照结果。
                     if (navController.currentBackStackEntry == entry) {
-                        sourceEntry?.savedStateHandle?.set(Routes.RESULT_CAPTURED_PATH, path)
+                        sourceEntry?.savedStateHandle?.completeCapture(path, shotAt)
                         navController.popBackStack()
                     }
                 },

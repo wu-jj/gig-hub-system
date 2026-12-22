@@ -27,6 +27,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.scxd.gig.app.BuildConfig
 import com.scxd.gig.app.ui.common.FormTextField
 import com.scxd.gig.app.ui.common.NoticeBanner
 import com.scxd.gig.app.ui.common.Tone
@@ -111,6 +112,8 @@ fun LoginScreen(
                 }
             }
 
+            // 车间版随包指定服务地址，一线人员只需输入账号和密码。
+            if (!BuildConfig.DEBUG) return@Column
             Spacer(Modifier.height(16.dp))
             TextButton(onClick = viewModel::toggleServerConfig) {
                 Text(if (state.showServerConfig) "收起服务地址" else "服务地址设置")
@@ -122,9 +125,9 @@ fun LoginScreen(
                     value = state.baseUrl,
                     onValueChange = viewModel::onBaseUrlChange,
                     label = "服务地址",
-                    placeholder = "http://192.168.1.10:8077/",
+                    placeholder = BuildConfig.API_BASE_URL,
                     enabled = !state.submitting,
-                    supportingText = "模拟器访问本机用 http://10.0.2.2:8077/，真机填局域网或域名地址",
+                    supportingText = "仅供调试，清空后登录可恢复默认地址",
                     keyboardType = KeyboardType.Uri
                 )
             }

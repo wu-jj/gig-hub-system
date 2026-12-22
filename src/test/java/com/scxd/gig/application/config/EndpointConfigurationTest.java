@@ -15,7 +15,7 @@ class EndpointConfigurationTest {
     void loadsSharedAddressConfiguration() {
         contextRunner.run(context -> {
             var env = context.getEnvironment();
-            assertThat(env.getRequiredProperty("gig.android.api-base-url")).startsWith("http");
+            assertThat(env.getRequiredProperty("gig.android.api-base-url")).startsWith("https://");
             assertThat(env.getRequiredProperty("spring.datasource.url"))
                     .startsWith("jdbc:mysql://" + env.getRequiredProperty("gig.database.address") + "/");
         });

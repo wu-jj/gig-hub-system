@@ -11,9 +11,10 @@
       <div class="gallery-grid">
         <div v-for="item in group.items" :key="item.attachmentNo" class="gallery-item">
           <el-image
-            v-if="isImage(item.contentType)"
-            :src="urlOf(item.attachmentNo)"
-            :preview-src-list="previewListOf(group)"
+            v-if="isImage(item.contentType) && urls.has(item.attachmentNo)"
+            :src="urls.get(item.attachmentNo)"
+            :preview-src-list="group.previews"
+            :initial-index="group.previews.indexOf(urls.get(item.attachmentNo))"
             fit="cover"
             class="gallery-thumb"
             preview-teleported
@@ -22,10 +23,17 @@
             <template #error>
               <div class="gallery-broken">
                 <el-icon :size="24"><PictureFilled /></el-icon>
-                <span>无法预览</span>
+                <el-button link type="primary" @click.stop="retry(item)">重新加载</el-button>
               </div>
             </template>
           </el-image>
+          <div v-else-if="isImage(item.contentType)" class="gallery-broken">
+            <span v-if="loading.has(item.attachmentNo)">照片加载中…</span>
+            <template v-else>
+              <span>照片读取失败</span>
+              <el-button link type="primary" @click="retry(item)">重新加载</el-button>
+            </template>
+          </div>
           <div v-else class="gallery-file">
             <el-icon :size="28"><Document /></el-icon>
             <span class="gig-mono">{{ item.attachmentNo }}</span>
@@ -44,7 +52,7 @@
               关联原照：{{ item.relatedOriginalNo }}
             </div>
             <div class="gallery-actions">
-              <el-button link size="small" type="primary" @click="download(item)">下载</el-button>
+              <el-button link size="small" type="primary" :loading="downloading.has(item.attachmentNo)" @click="download(item)">下载</el-button>
               <el-button
                 v-if="allowSupplement && (!supplementFilter || supplementFilter(item))"
                 link
@@ -62,8 +70,10 @@
 </template>
 
 <script setup>
-import { computed, onUnmounted, reactive, watch } from 'vue'
-import { attachmentBlob, attachmentDownloadUrl } from '@/api/attachment'
+import { computed, onBeforeUnmount, shallowReactive, watch } from 'vue'
+import { ElMessage } from 'element-plus'
+import { attachmentBlob } from '@/api/attachment'
+import { getSessionId } from '@/api/http'
 import { ATTACHMENT_STAGE } from '@/constants/enums'
 import { formatDateTime, isImage, personName } from '@/utils/format'
 
@@ -77,46 +87,73 @@ const props = defineProps({
 
 const emit = defineEmits(['supplement'])
 
-// attachmentNo -> 可直接给 <img> 的地址（预签名链接或 blob 对象地址）。
-const urlMap = reactive({})
-const objectUrls = []
+// 只保留当前详情中的照片。切单、撤下附件或退出页面时中止请求并回收浏览器资源。
+const urls = shallowReactive(new Map())
+const loading = shallowReactive(new Map())
+const downloading = shallowReactive(new Map())
+const requests = new Map()
 
-async function resolveUrl(attachmentNo) {
-  if (urlMap[attachmentNo] !== undefined) return
-  urlMap[attachmentNo] = ''
-  try {
-    urlMap[attachmentNo] = await attachmentDownloadUrl(attachmentNo)
-    return
-  } catch {
-    // 预签名不可用时回退到带鉴权头的直连读取。
-  }
-  try {
-    const response = await attachmentBlob(attachmentNo)
-    const objectUrl = URL.createObjectURL(response.data)
-    objectUrls.push(objectUrl)
-    urlMap[attachmentNo] = objectUrl
-  } catch {
-    urlMap[attachmentNo] = ''
+function release(no) {
+  requests.get(no)?.controller.abort()
+  requests.delete(no)
+  loading.delete(no)
+  downloading.delete(no)
+  if (urls.has(no)) {
+    URL.revokeObjectURL(urls.get(no))
+    urls.delete(no)
   }
 }
 
+/** 同一附件的并发读取共用一次请求，忽略切换账号或工单之前的迟到响应。 */
+function readAttachment(no) {
+  if (requests.has(no)) return requests.get(no).promise
+  const controller = new AbortController()
+  const session = getSessionId()
+  const promise = attachmentBlob(no, controller.signal)
+    .catch(() => null)
+    .then(blob => controller.signal.aborted || session !== getSessionId() ? null : blob)
+    .finally(() => {
+      if (requests.get(no)?.controller === controller) requests.delete(no)
+    })
+  requests.set(no, { controller, promise })
+  return promise
+}
+
+async function preview(item) {
+  const no = item.attachmentNo
+  if (urls.has(no) || loading.has(no)) return
+  const task = readAttachment(no)
+  loading.set(no, task)
+  const blob = await task
+  if (loading.get(no) !== task) return
+  loading.delete(no)
+  if (!blob) return
+  urls.set(no, URL.createObjectURL(blob))
+}
+
+function retry(item) {
+  release(item.attachmentNo)
+  preview(item)
+}
+
 watch(
-  () => props.attachments,
-  (list) => {
-    for (const item of list ?? []) {
-      if (isImage(item.contentType)) {
-        resolveUrl(item.attachmentNo)
+  () => (props.attachments ?? []).map(({ attachmentNo, contentType }) => ({ attachmentNo, contentType })),
+  (list, previous) => {
+    const retained = new Map(list.map(item => [item.attachmentNo, item.contentType]))
+    for (const item of previous ?? []) {
+      if (!retained.has(item.attachmentNo) || retained.get(item.attachmentNo) !== item.contentType) {
+        release(item.attachmentNo)
       }
     }
+    for (const item of list) {
+      if (isImage(item.contentType)) preview(item)
+    }
   },
-  { immediate: true, deep: true }
+  { immediate: true }
 )
 
-onUnmounted(() => {
-  for (const url of objectUrls) {
-    URL.revokeObjectURL(url)
-  }
-  objectUrls.length = 0
+onBeforeUnmount(() => {
+  for (const item of props.attachments ?? []) release(item.attachmentNo)
 })
 
 const groups = computed(() => {
@@ -132,34 +169,36 @@ const groups = computed(() => {
         : '未标轮次'
     const key = `${item.stage}|${part}`
     if (!map.has(key)) {
-      map.set(key, { key, title: `${stageLabel} · ${part}`, items: [] })
+      map.set(key, { key, title: `${stageLabel} · ${part}`, items: [], previews: [] })
     }
     map.get(key).items.push(item)
+    if (urls.has(item.attachmentNo)) map.get(key).previews.push(urls.get(item.attachmentNo))
   }
   return [...map.values()]
 })
 
-function urlOf(attachmentNo) {
-  return urlMap[attachmentNo] || ''
-}
-
-function previewListOf(group) {
-  return group.items
-    .filter((item) => isImage(item.contentType))
-    .map((item) => urlMap[item.attachmentNo] || '')
-    .filter(Boolean)
-}
-
+/** 下载时重新校验权限，不复用已过期的签名链接或历史预览内容。 */
 async function download(item) {
-  const url = urlMap[item.attachmentNo] || (await resolveUrl(item.attachmentNo))
-  if (!url) return
+  const no = item.attachmentNo
+  if (downloading.has(no)) return
+  const task = readAttachment(no)
+  downloading.set(no, task)
+  const blob = await task
+  if (downloading.get(no) !== task) return
+  downloading.delete(no)
+  if (!blob) {
+    ElMessage.error('附件读取失败，请检查权限或网络后重试')
+    return
+  }
+  const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.href = url
-  link.download = `${item.attachmentNo}${guessExt(item.contentType)}`
-  link.target = '_blank'
+  link.download = `${no}${guessExt(item.contentType)}`
   document.body.appendChild(link)
   link.click()
-  document.body.removeChild(link)
+  link.remove()
+  // 留出浏览器接管下载的时间，避免立即释放导致下载中断。
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
 function guessExt(contentType) {

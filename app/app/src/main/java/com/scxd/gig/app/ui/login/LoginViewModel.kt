@@ -2,6 +2,7 @@ package com.scxd.gig.app.ui.login
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.scxd.gig.app.BuildConfig
 import com.scxd.gig.app.core.session.SessionStore
 import com.scxd.gig.app.data.model.UserVo
 import com.scxd.gig.app.data.repository.AuthRepository
@@ -14,7 +15,7 @@ import kotlinx.coroutines.launch
 /**
  * 登录。
  *
- * 服务地址允许在登录页改：现场设备的网络环境不固定，装机后可能需要改指向。
+ * 车间版使用构建时指定的服务地址，只有调试版允许在登录前切换环境。
  * 登录失败原因原样透出，不吞掉 401/403。
  */
 class LoginViewModel(
@@ -60,13 +61,14 @@ class LoginViewModel(
         viewModelScope.launch {
             _state.update { it.copy(submitting = true, error = null) }
 
-            val baseUrl = try {
-                SessionStore.normalizeBaseUrl(current.baseUrl)
-            } catch (_: IllegalArgumentException) {
-                _state.update { it.copy(submitting = false, error = "请输入有效的 HTTP(S) 服务地址") }
-                return@launch
+            if (BuildConfig.DEBUG) {
+                try {
+                    sessionStore.saveBaseUrl(current.baseUrl)
+                } catch (_: IllegalArgumentException) {
+                    _state.update { it.copy(submitting = false, error = "请输入有效的 HTTP(S) 服务地址") }
+                    return@launch
+                }
             }
-            sessionStore.saveBaseUrl(baseUrl)
 
             val result = authRepository.login(current.username, current.password)
             result.fold(

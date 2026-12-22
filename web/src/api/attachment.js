@@ -16,12 +16,19 @@ export function listAttachments(bizType, bizNo, stage, roundNo) {
   return http.get('/attachment/list', { params: { bizType, bizNo, stage, roundNo } })
 }
 
-// 预签名限时链接：水印图未生成时后端返回原图链接。
-export function attachmentDownloadUrl(attachmentNo) {
-  return http.get(`/attachment/${attachmentNo}/url`)
-}
-
-// 鉴权后直连读取内容，返回 axios 响应（data 为 Blob）。
-export function attachmentBlob(attachmentNo) {
-  return http.get(`/attachment/${attachmentNo}/content`, { responseType: 'blob' })
+/**
+ * 同源读取工单凭证。沿用当前登录会话和车间权限，浏览器无需访问对象存储。
+ * 预览和下载都检查文件响应，避免把业务错误或网关返回的网页保存成照片。
+ */
+export async function attachmentBlob(attachmentNo, signal) {
+  const { data } = await http.get(`/attachment/${encodeURIComponent(attachmentNo)}/content`, {
+    responseType: 'blob',
+    signal,
+    timeout: 120000,
+    silent: true
+  })
+  if (!data.size || /^(application\/(?:[\w.+-]+\+)?json|text\/html)\b/i.test(data.type)) {
+    throw new Error('附件内容不可用')
+  }
+  return data
 }

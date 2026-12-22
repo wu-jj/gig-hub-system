@@ -31,6 +31,15 @@ class DetailPhotoSyncTest {
     private val event = PhotoConfirmation(owner, "REPAIR", "R1", "P1")
 
     @Test
+    fun `旧页面恢复时缺少拍摄时间不能以当前时间入队`() {
+        val request = CaptureRequest("到货凭证", "ARRIVED", purchaseVersion = 2)
+        for (shotAt in listOf(null, "", " ")) {
+            val capture = request.copy(shotAt = shotAt)
+            assertNull(capture.toPhotoDraft("photo.jpg", "PURCHASE", "P1", "https://example.test/"))
+        }
+    }
+
+    @Test
     fun `断网后重试成功显示确认结果且队列清空不会清掉成功提示`() {
         val feedback = PhotoFeedback()
         val queued = feedback.result(SubmitOutcome.Queued(record, "网络中断"))

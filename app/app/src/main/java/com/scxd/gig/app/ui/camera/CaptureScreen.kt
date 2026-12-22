@@ -1,6 +1,9 @@
 package com.scxd.gig.app.ui.camera
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
@@ -62,7 +65,7 @@ fun CaptureScreen(
     machineCode: String?,
     machineLabel: String = "机台",
     photoFiles: PhotoFiles,
-    onCaptured: (String) -> Unit,
+    onCaptured: (path: String, shotAt: String) -> Unit,
     onCancel: () -> Unit
 ) {
     val context = LocalContext.current
@@ -115,6 +118,8 @@ fun CaptureScreen(
         capturing = true
         error = null
 
+        // 快门只取一次时间，避免相机回调、压缩或上传跨秒后与照片水印不一致。
+        val shotAt = TimeUtil.nowIso()
         val raw = photoFiles.newCaptureFile("raw")
         capture.takePicture(
             ImageCapture.OutputFileOptions.Builder(raw).build(),
@@ -124,13 +129,13 @@ fun CaptureScreen(
                     scope.launch {
                         val result = withContext(Dispatchers.IO) {
                             runCatching {
-                                burnWatermark(raw, photoFiles, caption, machineCode, machineLabel)
+                                burnWatermark(raw, photoFiles, caption, machineCode, machineLabel, shotAt)
                             }
                         }
                         result.fold(
                             onSuccess = { path ->
                                 capturing = false
-                                onCaptured(path)
+                                onCaptured(path, shotAt)
                             },
                             onFailure = { throwable ->
                                 capturing = false
@@ -206,29 +211,69 @@ fun CaptureScreen(
     }
 }
 
-/** 解码原图、烧水印、另存成品，返回成品绝对路径。 */
+/** 校正照片方向、烧水印、另存成品，返回成品绝对路径。 */
 private fun burnWatermark(
     raw: File,
     photoFiles: PhotoFiles,
     caption: String,
     machineCode: String?,
-    machineLabel: String
+    machineLabel: String,
+    shotAt: String
 ): String {
-    val source = BitmapFactory.decodeFile(raw.absolutePath)
-        ?: throw IllegalStateException("照片解码失败")
+    val source = decodeOrientedPhoto(raw)
 
     val lines = listOfNotNull(
         caption.takeIf { it.isNotBlank() },
         machineCode?.takeIf { it.isNotBlank() }?.let { "$machineLabel $it" },
-        "时间 ${TimeUtil.display(TimeUtil.nowIso())}"
+        "时间 ${TimeUtil.display(shotAt)}"
     )
 
-    val marked = Watermark.apply(source, lines)
     val target = photoFiles.newCaptureFile("shot")
-    photoFiles.save(marked, target)
-
-    if (marked !== source) source.recycle()
-    marked.recycle()
+    try {
+        val marked = Watermark.apply(source, lines)
+        try {
+            photoFiles.save(marked, target)
+        } finally {
+            if (marked !== source) marked.recycle()
+        }
+    } finally {
+        source.recycle()
+    }
     photoFiles.deleteQuietly(raw)
     return target.absolutePath
+}
+
+/**
+ * 按相机写入的 EXIF 方向还原画面，再叠加水印。
+ * BitmapFactory 只解码像素，直接另存 JPEG 会丢失原图的旋转和镜像信息。
+ */
+internal fun decodeOrientedPhoto(raw: File): Bitmap {
+    val orientation = ExifInterface(raw.absolutePath).getAttributeInt(
+        ExifInterface.TAG_ORIENTATION,
+        ExifInterface.ORIENTATION_NORMAL
+    )
+    val source = BitmapFactory.decodeFile(raw.absolutePath)
+        ?: throw IllegalStateException("照片解码失败")
+    val matrix = Matrix().apply {
+        when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> setRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> setRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> setRotate(-90f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> setScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> setScale(1f, -1f)
+            // 对角线镜像需先旋转，再在新坐标系中左右翻转。
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                setRotate(90f)
+                postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                setRotate(-90f)
+                postScale(-1f, 1f)
+            }
+            else -> return source
+        }
+    }
+    val upright = Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+    if (upright !== source) source.recycle()
+    return upright
 }
