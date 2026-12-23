@@ -26,6 +26,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
@@ -73,7 +74,8 @@ public class AttachmentService {
     // 上传
     // ------------------------------------------------------------------
 
-    @Transactional
+    /** 使用读已提交，等待主单或轮次锁后能读到另一请求刚确认的同一张照片。 */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public AttachmentDTO upload(AttachmentUploadCommand command, MultipartFile file) {
         OperatorContext operator = currentOperatorService.current();
         AttachmentBizType bizType = AttachmentBizType.of(command.bizType());
@@ -100,6 +102,13 @@ public class AttachmentService {
         }
         List<AttachmentBizHandler> handlers = resolveHandlers(bizType, stage);
         handlers.forEach(handler -> handler.validate(command, operator));
+        // 手动补传与后台重试可能同时通过首次查询。业务校验已锁定工单，写入存储前再核对原记录号。
+        if (clientRecordId != null && !handlers.isEmpty()) {
+            Optional<Attachment> confirmed = attachmentRepository.findByBizTypeAndClientRecordId(bizType, clientRecordId);
+            if (confirmed.isPresent()) {
+                return replay(confirmed.get(), command, operator, bizType, bizNo, stage, relatedOriginalNo);
+            }
+        }
         if (handlers.stream().anyMatch(AttachmentBizHandler::singlePerRound)) {
             // 同轮首张上传也须串行。另一请求可能在等待轮次锁期间成功，分配单号和写文件前再查一次。
             Optional<Attachment> confirmed = attachmentRepository.findFirstByBizTypeAndBizNoAndStageAndRoundNo(
@@ -158,6 +167,15 @@ public class AttachmentService {
     public String downloadUrl(String attachmentNo) {
         Attachment attachment = requireReadable(attachmentNo);
         return objectStorage.presignedDownloadUrl(resolveObjectKey(attachment), null);
+    }
+
+    /**
+     * 预览与原图共用读取权限及水印选择规则。只在核对业务归属时使用数据库事务，
+     * 后续排队、读取照片和压缩图片不占用事务连接。
+     */
+    @Transactional(readOnly = true)
+    String readableObjectKey(String attachmentNo) {
+        return resolveObjectKey(requireReadable(attachmentNo));
     }
 
     /**

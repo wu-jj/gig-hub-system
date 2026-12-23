@@ -87,18 +87,19 @@ public class StatisticsRepository {
                        COALESCE(SUM(preparing),0) AS preparing, COALESCE(SUM(voided AND dispatched),0) AS voided,
                        AVG(IF(valid,response_minutes,NULL)) AS response_avg,
                        COUNT(IF(valid,response_minutes,NULL)) AS response_samples,
-                       AVG(IF(valid AND finished,repair_minutes,NULL)) AS repair_avg,
-                       COUNT(IF(valid AND finished,repair_minutes,NULL)) AS repair_samples,
+                       AVG(IF(%3$s,repair_minutes,NULL)) AS repair_avg,
+                       COUNT(IF(%3$s,repair_minutes,NULL)) AS repair_samples,
                        AVG(IF(valid AND finished,cycle_minutes,NULL)) AS cycle_avg,
                        COUNT(IF(valid AND finished,cycle_minutes,NULL)) AS cycle_samples,
-                       COUNT(IF(%s,1,NULL)) AS abnormal_orders,
+                       COUNT(IF(%1$s,1,NULL)) AS abnormal_orders,
                        COUNT(IF(valid AND finished,missing,NULL)) AS missing_orders,
                        COUNT(IF(valid AND finished AND cycle_minutes IS NOT NULL,on_time,NULL)) AS on_time_base,
-                       COUNT(IF(%s,1,NULL)) AS on_time_orders,
+                       COUNT(IF(%2$s,1,NULL)) AS on_time_orders,
                        COUNT(IF(valid AND finished AND first_fix,1,NULL)) AS first_fix_orders,
-                       AVG(IF(valid,wait_minutes,NULL)) AS wait_avg,
-                       COUNT(IF(valid,wait_minutes,NULL)) AS wait_samples
-                """.formatted(StatisticsMetric.ABNORMAL.condition(), StatisticsMetric.ON_TIME.condition())
+                       AVG(IF(%4$s,wait_minutes,NULL)) AS wait_avg,
+                       COUNT(IF(%4$s,wait_minutes,NULL)) AS wait_samples
+                """.formatted(StatisticsMetric.ABNORMAL.condition(), StatisticsMetric.ON_TIME.condition(),
+                        StatisticsMetric.REPAIR_TIME.condition(), StatisticsMetric.WAIT.condition())
                 + rows, params, (row, index) -> new StatisticsTotals(
                         row.getLong("total"), row.getLong("completed"), row.getLong("active"),
                         row.getLong("rework_orders"), row.getLong("rework_count"),
@@ -183,8 +184,8 @@ public class StatisticsRepository {
 
     /**
      * 到岗和完工只读轮次上固化的首张有效照片时间，补拍不增加轮数。
-     * 每个指标独立判断，响应不要求成功。工时只计成功且从首轮到当前轮全部齐全的工单，
-     * 对各轮分别取整分钟后求和，不扣减待料。倒置和缺失分别列出，不能把部分轮次当作全单工时。
+     * 在办单累计已完有效轮次，成功单仍要求全部轮次完整。每轮先取整分钟再累加，
+     * 不扣减待料。明细保留零分钟，是否计入均值和样本数由下钻条件统一判断。
      */
     private static String repairRows() {
         return """
@@ -204,13 +205,15 @@ public class StatisticsRepository {
                        %s AS wait_minutes,
                        CASE WHEN o.accepted_at <= first_round.started_at
                             THEN TIMESTAMPDIFF(MINUTE,o.accepted_at,first_round.started_at) END AS response_minutes,
-                       CASE WHEN o.status = 'SUCCESS' THEN
-                           (SELECT CASE WHEN COUNT(*) = o.current_round_no
-                                         AND COUNT(IF(r.started_at <= r.finished_at
-                                             AND r.round_no BETWEEN 1 AND o.current_round_no,1,NULL)) = COUNT(*)
-                                        THEN SUM(TIMESTAMPDIFF(MINUTE,r.started_at,r.finished_at)) END
-                            FROM repair_round r WHERE r.repair_no = o.repair_no)
-                           END AS repair_minutes,
+                       (SELECT CASE WHEN o.status <> 'SUCCESS' OR (
+                                        COUNT(*) = o.current_round_no
+                                        AND COUNT(IF(r.started_at <= r.finished_at
+                                            AND r.round_no BETWEEN 1 AND o.current_round_no,1,NULL)) = COUNT(*))
+                                    THEN SUM(CASE WHEN r.started_at <= r.finished_at
+                                                  AND r.round_no BETWEEN 1 AND o.current_round_no
+                                             THEN TIMESTAMPDIFF(MINUTE,r.started_at,r.finished_at) END)
+                               END
+                        FROM repair_round r WHERE r.repair_no = o.repair_no) AS repair_minutes,
                        CASE WHEN o.status = 'SUCCESS' AND o.dispatched_at <= o.done_at
                             THEN TIMESTAMPDIFF(MINUTE,o.dispatched_at,o.done_at) END AS cycle_minutes,
                        CASE WHEN o.downtime_start <= o.downtime_end

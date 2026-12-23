@@ -1,6 +1,10 @@
 package com.scxd.gig.notification.service;
 
 import com.scxd.gig.application.request.Request;
+import com.scxd.gig.audit.enums.AuditBusinessType;
+import com.scxd.gig.repair.repository.RepairOrderRepository;
+import com.scxd.gig.security.authorization.BizRole;
+import com.scxd.gig.workflow.service.RosterService;
 import com.scxd.gig.exception.ServiceException;
 import com.scxd.gig.notification.command.MessageReadCommand;
 import com.scxd.gig.notification.command.NotifyCommand;
@@ -28,6 +32,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
+import java.time.LocalDateTime;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -56,6 +63,10 @@ public class NotificationService {
     private final SequenceService sequenceService;
 
     private final CurrentOperatorService currentOperatorService;
+
+    private final RepairOrderRepository repairOrders;
+
+    private final RosterService roster;
 
     // ------------------------------------------------------------------
     // 业务侧写入
@@ -209,10 +220,35 @@ public class NotificationService {
     @Transactional(readOnly = true)
     public Page<TodoDTO> queryTodos(Request<TodoQueryCommand> request) {
         OperatorContext operator = currentOperatorService.current();
-        return bizTodoRepository
-                .findAll(bizTodoRepository.toSpecification(operator.userId(), request.body()),
-                        sortedPageRequest(request))
-                .map(TodoDTO::of);
+        Page<BizTodo> page = bizTodoRepository.findAll(
+                bizTodoRepository.toSpecification(operator.userId(), request.body()), sortedPageRequest(request));
+        Map<String, LocalDateTime> dates = confirmationDates(operator, page);
+        return page.map(todo -> TodoDTO.of(todo,
+                isOwnConfirmation(operator, todo) ? dates.get(todo.getBizNo()) : null));
+    }
+
+    /** 仅补充当前页的报修时间。主任须仍有本车间管理权、维修详情权和验收权。 */
+    private Map<String, LocalDateTime> confirmationDates(OperatorContext operator, Page<BizTodo> page) {
+        if (operator.isAdmin() || !operator.has(BizRole.WORKSHOP_DIRECTOR)
+                || operator.workshopId() == null || operator.factoryId() == null
+                || !operator.hasPermissions(Set.of(100208L, 100204L))) {
+            return Map.of();
+        }
+        Set<String> numbers = new LinkedHashSet<>();
+        for (BizTodo todo : page) {
+            if (isOwnConfirmation(operator, todo)) numbers.add(todo.getBizNo());
+        }
+        if (numbers.isEmpty() || !roster.manages(operator, operator.workshopId())) return Map.of();
+        Map<String, LocalDateTime> dates = new HashMap<>();
+        repairOrders.findConfirmationDates(operator.factoryId(), operator.workshopId(), operator.userId(), numbers)
+                .forEach(row -> dates.put(row.getRepairNo(), row.getDispatchedAt()));
+        return dates;
+    }
+
+    private boolean isOwnConfirmation(OperatorContext operator, BizTodo todo) {
+        return todo.getType() == TodoType.REPAIR_CONFIRM && todo.getBizType() == AuditBusinessType.REPAIR
+                && todo.getStatus() == TodoStatus.PENDING && todo.getClosedAt() == null
+                && operator.userId().equals(todo.getOwnerId()) && StringUtils.hasText(todo.getBizNo());
     }
 
     // ------------------------------------------------------------------

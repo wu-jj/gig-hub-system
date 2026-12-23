@@ -16,6 +16,9 @@
               <el-button v-if="canReissue" type="primary" @click="openReissue">处理反馈并重派</el-button>
               <el-button v-if="canCorrection" type="warning" plain @click="openCorrection">追加纠错轮</el-button>
               <el-button v-if="canVoid" type="danger" plain @click="openVoid">作废</el-button>
+              <el-button v-if="canRebuild" type="primary" :disabled="loading" @click="rebuildVisible = true">
+                关联重建
+              </el-button>
               <el-button @click="reload">刷新</el-button>
             </div>
           </div>
@@ -42,6 +45,27 @@
           <el-descriptions-item v-if="order.voidReason" label="作废原因" :span="3">
             {{ order.voidReason }}
           </el-descriptions-item>
+        </el-descriptions>
+
+        <el-descriptions
+          v-for="event in rebuildEvents"
+          :key="event.operationNo"
+          :column="3"
+          size="small"
+          border
+          style="margin-top: 12px"
+        >
+          <el-descriptions-item :label="event.action === 'REBUILD' ? '重建新单' : '作废原单'">
+            <el-link v-if="event.relatedNo" type="primary" @click="openRelated(event.relatedNo)">
+              {{ event.relatedNo }}
+            </el-link>
+            <span v-else>—</span>
+          </el-descriptions-item>
+          <el-descriptions-item label="重建人">
+            {{ personName(event.operatorSnapshot, '账号 #' + (event.operatorId ?? '-')) }}
+          </el-descriptions-item>
+          <el-descriptions-item label="重建时间">{{ formatDateTime(event.occurredAt) }}</el-descriptions-item>
+          <el-descriptions-item label="重建原因（原单作废原因）" :span="3">{{ event.reason }}</el-descriptions-item>
         </el-descriptions>
 
         <div class="gig-readonly-tip" style="margin-top: 8px">
@@ -182,30 +206,14 @@
         <template #header>
           <div class="card-header">
             <span class="gig-section-title">凭证附件</span>
-            <el-button v-if="supplementTarget" link type="info" @click="supplementTarget = null">
-              取消补拍
-            </el-button>
           </div>
         </template>
 
-        <div v-if="supplementTarget" style="margin-bottom: 12px">
-          <AttachmentUploader
-            biz-type="DEBUG"
-            :biz-no="order.orderNo"
-            stage="SUPPLEMENT"
-            :round-no="supplementTarget.roundNo ?? order.currentRoundNo ?? null"
-            :dispatch-no="supplementTarget.dispatchNo ?? order.currentDispatchNo ?? null"
-            :machine-code="order.machineCode"
-            :related-original-no="supplementTarget.attachmentNo"
-            @uploaded="onUploaded"
-          />
+        <!-- 管理端只读展示调试凭证，通用附件上传权限不能替代本轮调试员的作业权限。 -->
+        <div class="gig-readonly-tip" style="margin-bottom: 12px">
+          调试凭证仅供查看和下载，作业照由当前调试员在 App 补拍。
         </div>
-
-        <AttachmentGallery
-          :attachments="detail.attachments"
-          :allow-supplement="auth.has(PERM.ATTACHMENT_UPLOAD)"
-          @supplement="onSupplement"
-        />
+        <AttachmentGallery :attachments="detail.attachments" />
       </el-card>
 
       <el-card v-if="order" shadow="never" style="margin-top: 12px">
@@ -216,20 +224,21 @@
       <el-empty v-if="!order && !loading" description="调试单不存在或无权查看" />
     </div>
 
+    <DebugOrderCreateDialog
+      v-if="rebuildVisible && canRebuild"
+      v-model="rebuildVisible"
+      :source="order"
+      @saved="reload"
+      @conflict="reload"
+    />
+
     <el-dialog v-model="publishVisible" title="确认准备完成并派发" width="520px">
       <el-form ref="publishFormRef" :model="publishForm" :rules="dispatchRules" label-width="110px">
         <el-form-item label="准备项目" prop="preparationItems">
-          <el-select
-            v-model="publishForm.preparationItems"
-            multiple
-            filterable
-            allow-create
-            default-first-option
-            placeholder="确认本次已备齐的项目"
-            style="width: 100%"
-          >
-            <el-option v-for="item in PREPARATION_ITEMS" :key="item" :label="item" :value="item" />
-          </el-select>
+          <el-checkbox-group v-model="publishForm.preparationItems">
+            <el-checkbox v-for="item in PREPARATION_ITEMS" :key="item" :value="item">{{ item }}</el-checkbox>
+          </el-checkbox-group>
+          <el-text type="info">前四项必选，其他物品选填。</el-text>
         </el-form-item>
         <el-form-item label="准备说明">
           <el-input v-model="publishForm.preparationDescription" type="textarea" :rows="2" maxlength="500" />
@@ -256,7 +265,7 @@
       </el-form>
       <template #footer>
         <el-button @click="publishVisible = false">取消</el-button>
-        <el-button type="primary" :loading="saving" @click="submitPublish">确认派发</el-button>
+        <el-button type="primary" :loading="saving" :disabled="!publishReady" @click="submitPublish">确认派发</el-button>
       </template>
     </el-dialog>
 
@@ -273,17 +282,10 @@
           </el-select>
         </el-form-item>
         <el-form-item label="准备项目" prop="preparationItems">
-          <el-select
-            v-model="reissueForm.preparationItems"
-            multiple
-            filterable
-            allow-create
-            default-first-option
-            placeholder="本次已补齐的项目"
-            style="width: 100%"
-          >
-            <el-option v-for="item in PREPARATION_ITEMS" :key="item" :label="item" :value="item" />
-          </el-select>
+          <el-checkbox-group v-model="reissueForm.preparationItems">
+            <el-checkbox v-for="item in PREPARATION_ITEMS" :key="item" :value="item">{{ item }}</el-checkbox>
+          </el-checkbox-group>
+          <el-text type="info">前四项必选，其他物品选填。重派需填写处理说明。</el-text>
         </el-form-item>
         <el-form-item label="处理说明" prop="resolutionDescription">
           <el-input
@@ -317,7 +319,7 @@
       </el-form>
       <template #footer>
         <el-button @click="reissueVisible = false">取消</el-button>
-        <el-button type="primary" :loading="saving" @click="submitReissue">确认重派</el-button>
+        <el-button type="primary" :loading="saving" :disabled="!reissueReady" @click="submitReissue">确认重派</el-button>
       </template>
     </el-dialog>
 
@@ -384,7 +386,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { useAuthStore } from '@/stores/auth'
@@ -394,6 +396,7 @@ import {
   DEBUG_STATUS,
   INSPECTION_RESULT,
   PREPARATION_ITEMS,
+  REQUIRED_PREPARATION_ITEMS,
   PREPARATION_STATUS,
   ROUND_REASON,
   labelOf
@@ -406,12 +409,12 @@ import {
   reissueDebugOrder,
   voidDebugOrder
 } from '@/api/debug'
-import { newRequestId } from '@/utils/request-id'
+import { requestForForm } from '@/utils/request-id'
 import { formatDateTime, personName, shortText } from '@/utils/format'
 import StatusTag from '@/components/StatusTag.vue'
 import AttachmentGallery from '@/components/AttachmentGallery.vue'
-import AttachmentUploader from '@/components/AttachmentUploader.vue'
 import AuditTimeline from '@/components/AuditTimeline.vue'
+import DebugOrderCreateDialog from './DebugOrderCreateDialog.vue'
 
 const auth = useAuthStore()
 const route = useRoute()
@@ -423,7 +426,7 @@ const loading = ref(false)
 const saving = ref(false)
 const detail = ref(null)
 const candidates = ref([])
-const supplementTarget = ref(null)
+const rebuildVisible = ref(false)
 
 const publishVisible = ref(false)
 const publishFormRef = ref()
@@ -454,45 +457,64 @@ const correctionVisible = ref(false)
 const correctionFormRef = ref()
 const correctionForm = reactive({ relatedRoundNo: null, correctionType: 'EXECUTE', reason: '' })
 
+function preparationComplete(items) {
+  return REQUIRED_PREPARATION_ITEMS.every(item => items.includes(item))
+}
+
 const dispatchRules = {
-  preparationItems: [{ type: 'array', required: true, message: '请至少选择一项', trigger: 'change' }],
+  preparationItems: [{ required: true, validator: (_rule, items) => preparationComplete(items),
+    message: '请确认机台清扫、机台可作业、刀具和夹具', trigger: 'change' }],
   assignType: [{ required: true, message: '请选择派发方式', trigger: 'change' }],
   assigneeId: [{ required: true, message: '请选择被派调试员', trigger: 'change' }]
 }
 
 const reissueRules = {
+  ...dispatchRules,
   feedbackNo: [{ required: true, message: '请选择待处理反馈', trigger: 'change' }],
-  preparationItems: [{ type: 'array', required: true, message: '请至少选择一项', trigger: 'change' }],
-  resolutionDescription: [{ required: true, message: '请填写处理说明', trigger: 'blur' }],
-  assignType: [{ required: true, message: '请选择派发方式', trigger: 'change' }],
-  assigneeId: [{ required: true, message: '请选择被派调试员', trigger: 'change' }]
+  resolutionDescription: [{ required: true, whitespace: true, message: '请填写处理说明', trigger: 'blur' }]
 }
 
 const voidRules = {
-  reason: [{ required: true, message: '请填写作废原因', trigger: 'blur' }]
+  reason: [{ required: true, whitespace: true, message: '请填写作废原因', trigger: 'blur' }]
 }
 
 const correctionRules = {
   relatedRoundNo: [{ required: true, message: '请选择被纠错轮次', trigger: 'change' }],
   correctionType: [{ required: true, message: '请选择纠错类型', trigger: 'change' }],
-  reason: [{ required: true, message: '请填写纠错原因', trigger: 'blur' }]
+  reason: [{ required: true, whitespace: true, message: '请填写纠错原因', trigger: 'blur' }]
 }
 
 const order = computed(() => detail.value?.order ?? null)
+const sameWorkshop = computed(() => auth.factoryId != null && auth.factoryId === order.value?.factoryId &&
+  auth.workshopId != null && auth.workshopId === order.value?.workshopId)
+const isOrderDirector = computed(() => sameWorkshop.value && auth.roles.includes('车间主任') && !auth.roles.includes('超级管理员'))
+
+// 重建后的新单也可能再次作废，分别展示它的来源和后续单据。
+const rebuildEvents = computed(() => (detail.value?.events ?? [])
+  .filter(event => event.action === 'REBUILD' || event.action === 'CREATE_FROM_VOID')
+  .map(event => ({ ...event, relatedNo: event.action === 'REBUILD' ? event.newBizNo : event.targetRecord })))
+
+const canRebuild = computed(() =>
+  auth.has(PERM.DEBUG_CREATE) && isOrderDirector.value &&
+  order.value.status === 'VOIDED' && order.value.businessVersion != null && !!order.value.voidReason?.trim() &&
+  !rebuildEvents.value.some(event => event.action === 'REBUILD')
+)
 
 const unhandledFeedbacks = computed(() =>
   (detail.value?.feedbacks ?? []).filter((item) => !item.handled)
 )
 
 const judgedRounds = computed(() =>
-  (detail.value?.rounds ?? []).filter((item) => item.inspectionResult)
+  (detail.value?.rounds ?? []).filter(item => item.inspectionResult && (isOrderDirector.value ||
+    (sameWorkshop.value && !auth.roles.includes('超级管理员') && auth.roles.includes('检验员') &&
+      auth.userId != null && item.inspectedBy === auth.userId)))
 )
 
 const isTerminal = computed(() => ['QUALIFIED', 'VOIDED'].includes(order.value?.status))
 
 const canPublish = computed(
   () =>
-    auth.has(PERM.DEBUG_PUBLISH) &&
+    isOrderDirector.value && auth.has(PERM.DEBUG_PUBLISH) && !order.value.firstDispatchedAt &&
     order.value?.status === 'PENDING_PREP' &&
     (order.value?.currentDispatchNo ?? 0) === 0 &&
     unhandledFeedbacks.value.length === 0
@@ -500,189 +522,210 @@ const canPublish = computed(
 
 const canReissue = computed(
   () =>
-    auth.has(PERM.DEBUG_REISSUE) &&
+    isOrderDirector.value && auth.has(PERM.DEBUG_REISSUE) &&
     order.value?.status === 'PENDING_PREP' &&
     unhandledFeedbacks.value.length > 0
 )
 
-const canVoid = computed(() => auth.has(PERM.DEBUG_VOID) && !!order.value && !isTerminal.value)
+const canVoid = computed(() => isOrderDirector.value && auth.has(PERM.DEBUG_VOID) && !isTerminal.value)
 
 const canCorrection = computed(
   () =>
     auth.has(PERM.DEBUG_CORRECTION) &&
     !!order.value &&
     order.value.status !== 'VOIDED' &&
+    (order.value.status === 'QUALIFIED' || detail.value.rounds?.some(item =>
+      item.roundNo === order.value.currentRoundNo && item.inspectionResult)) &&
     judgedRounds.value.length > 0
 )
+
+// 既要有本车间启用候选，也要在指定模式下核对实际选中人。随机派发不沿用上次的指定人。
+function dispatchReady(form) {
+  if (!preparationComplete(form.preparationItems) || !candidates.value.length) return false
+  return form.assignType === 'RANDOM' ||
+    (form.assignType === 'DESIGNATED' && candidates.value.some(item => item.id === form.assigneeId))
+}
+
+const publishReady = computed(() => canPublish.value && dispatchReady(publishForm))
+const reissueReady = computed(() => canReissue.value && dispatchReady(reissueForm) &&
+  unhandledFeedbacks.value.some(item => item.feedbackNo === reissueForm.feedbackNo) &&
+  reissueForm.resolutionDescription.trim().length > 0)
 
 function candidateLabel(item) {
   const parts = [item.employeeNo, item.displayName].filter(Boolean)
   return parts.length ? parts.join(' · ') : item.username
 }
 
+let detailRequest = 0
 async function reload() {
   if (!orderNo.value) return
+  const id = ++detailRequest
   loading.value = true
   try {
-    detail.value = await debugOrderDetail(orderNo.value)
+    const result = await debugOrderDetail(orderNo.value)
+    if (id === detailRequest) detail.value = result
   } catch {
-    detail.value = null
+    if (id === detailRequest) detail.value = null
   } finally {
-    loading.value = false
+    if (id === detailRequest) loading.value = false
   }
 }
 
+function openRelated(relatedNo) {
+  // 新旧单互查共用一条详情历史，反复切换后仍能直接返回原筛选列表。
+  router.replace({
+    name: 'DebugOrderDetail',
+    params: { orderNo: relatedNo },
+    state: { fromOrderList: window.history.state?.fromOrderList }
+  })
+}
+
 async function loadCandidates() {
-  if (!auth.has(PERM.DEBUG_CANDIDATES)) return
-  candidates.value = (await debugCandidates().catch(() => [])) ?? []
+  candidates.value = []
+  if (!auth.has(PERM.DEBUG_CANDIDATES)) {
+    ElMessage.warning('当前账号没有调试员候选查询权限')
+    return false
+  }
+  const source = order.value
+  const result = await debugCandidates().catch(() => null)
+  if (source !== order.value || !result) return false
+  candidates.value = result.filter(item => item.id != null && item.enabled && item.roles?.includes('调试员') &&
+    item.factoryId === auth.factoryId && item.workshopId === auth.workshopId)
+  if (!candidates.value.length) ElMessage.warning('本车间没有可派的启用调试员')
+  return candidates.value.length > 0
 }
 
 function goBack() {
+  if (window.history.state?.fromOrderList === 'DebugOrderList') {
+    router.back()
+    return
+  }
   router.push({ name: 'DebugOrderList' })
 }
 
-function businessVersion() {
-  return order.value?.businessVersion ?? null
+// 同一单号、版本与表单内容重试时沿用请求号。刷新后不能把上次的选择提交到新单或新一轮。
+let activeForm
+function openAction(visible, prefix) {
+  activeForm = { source: order.value, visible, request: requestForForm(prefix) }
+  visible.value = true
+}
+
+async function submitAction(formRef, allowed, send, body, message) {
+  const form = activeForm
+  if (!form || !formRef.value || !form.visible.value || loading.value || saving.value || !allowed.value) return
+  const valid = await formRef.value.validate().catch(() => false)
+  if (!valid || loading.value || saving.value || form !== activeForm || !form.visible.value || !allowed.value) return
+  if (form.source !== order.value || form.source.orderNo !== orderNo.value || form.source.businessVersion == null) {
+    form.visible.value = false
+    ElMessage.warning('工单已更新，请重新核对后办理')
+    return
+  }
+  saving.value = true
+  try {
+    await send(form.request({
+      orderNo: form.source.orderNo,
+      businessVersion: form.source.businessVersion,
+      ...body()
+    }))
+    if (form !== activeForm) return
+    ElMessage.success(message)
+    form.visible.value = false
+    await reload()
+  } catch (error) {
+    if (form === activeForm && [403, 409].includes(error.code)) {
+      form.visible.value = false
+      await reload()
+    }
+  } finally {
+    saving.value = false
+  }
 }
 
 async function openPublish() {
+  if (saving.value || !canPublish.value || !(await loadCandidates())) return
   publishForm.preparationItems = []
   publishForm.preparationDescription = ''
   publishForm.assignType = 'DESIGNATED'
   publishForm.assigneeId = null
   publishForm.remark = ''
-  await loadCandidates()
-  publishVisible.value = true
+  openAction(publishVisible, 'DBGPUB')
 }
 
-async function submitPublish() {
-  if (!publishFormRef.value) return
-  const valid = await publishFormRef.value.validate().catch(() => false)
-  if (!valid) return
-
-  saving.value = true
-  try {
-    await publishDebugOrder({
-      requestId: newRequestId('DBGPUB'),
-      orderNo: orderNo.value,
-      businessVersion: businessVersion(),
-      preparationItems: publishForm.preparationItems,
-      preparationDescription: publishForm.preparationDescription.trim() || undefined,
-      assignType: publishForm.assignType,
-      assigneeId: publishForm.assignType === 'DESIGNATED' ? publishForm.assigneeId : undefined,
-      remark: publishForm.remark.trim() || undefined
-    })
-    ElMessage.success('已确认准备并派发')
-    publishVisible.value = false
-    await reload()
-  } finally {
-    saving.value = false
+function dispatchBody(form) {
+  return {
+    preparationItems: [...form.preparationItems],
+    assignType: form.assignType,
+    assigneeId: form.assignType === 'DESIGNATED' ? form.assigneeId : undefined,
+    remark: form.remark.trim() || undefined
   }
 }
 
+function submitPublish() {
+  return submitAction(publishFormRef, publishReady, publishDebugOrder, () => ({
+    ...dispatchBody(publishForm),
+    preparationDescription: publishForm.preparationDescription.trim() || undefined
+  }), '已确认准备并派发')
+}
+
 async function openReissue() {
+  if (saving.value || !canReissue.value || !(await loadCandidates())) return
   reissueForm.feedbackNo = unhandledFeedbacks.value[0]?.feedbackNo ?? ''
   reissueForm.preparationItems = []
   reissueForm.resolutionDescription = ''
   reissueForm.assignType = 'DESIGNATED'
-  reissueForm.assigneeId = null
+  reissueForm.assigneeId = candidates.value.find(item => item.id === order.value.currentAssigneeId)?.id ?? null
   reissueForm.remark = ''
-  await loadCandidates()
-  reissueVisible.value = true
+  openAction(reissueVisible, 'DBGREI')
 }
 
-async function submitReissue() {
-  if (!reissueFormRef.value) return
-  const valid = await reissueFormRef.value.validate().catch(() => false)
-  if (!valid) return
-
-  saving.value = true
-  try {
-    await reissueDebugOrder({
-      requestId: newRequestId('DBGREI'),
-      orderNo: orderNo.value,
-      businessVersion: businessVersion(),
-      feedbackNo: reissueForm.feedbackNo,
-      preparationItems: reissueForm.preparationItems,
-      resolutionDescription: reissueForm.resolutionDescription.trim(),
-      assignType: reissueForm.assignType,
-      assigneeId: reissueForm.assignType === 'DESIGNATED' ? reissueForm.assigneeId : undefined,
-      remark: reissueForm.remark.trim() || undefined
-    })
-    ElMessage.success('已处理反馈并原单重派')
-    reissueVisible.value = false
-    await reload()
-  } finally {
-    saving.value = false
-  }
+function submitReissue() {
+  return submitAction(reissueFormRef, reissueReady, reissueDebugOrder, () => ({
+    ...dispatchBody(reissueForm),
+    feedbackNo: reissueForm.feedbackNo,
+    resolutionDescription: reissueForm.resolutionDescription.trim()
+  }), '已处理反馈并原单重派')
 }
 
 function openVoid() {
+  if (saving.value || !canVoid.value) return
   voidForm.reason = ''
-  voidVisible.value = true
+  openAction(voidVisible, 'DBGVOID')
 }
 
-async function submitVoid() {
-  if (!voidFormRef.value) return
-  const valid = await voidFormRef.value.validate().catch(() => false)
-  if (!valid) return
-
-  saving.value = true
-  try {
-    await voidDebugOrder({
-      requestId: newRequestId('DBGVOID'),
-      orderNo: orderNo.value,
-      businessVersion: businessVersion(),
-      reason: voidForm.reason.trim()
-    })
-    ElMessage.success('调试单已作废')
-    voidVisible.value = false
-    await reload()
-  } finally {
-    saving.value = false
-  }
+function submitVoid() {
+  return submitAction(voidFormRef, canVoid, voidDebugOrder, () => ({
+    reason: voidForm.reason.trim()
+  }), '调试单已作废')
 }
 
 function openCorrection() {
+  if (saving.value || !canCorrection.value) return
   correctionForm.relatedRoundNo = judgedRounds.value[judgedRounds.value.length - 1]?.roundNo ?? null
   correctionForm.correctionType = 'EXECUTE'
   correctionForm.reason = ''
-  correctionVisible.value = true
+  openAction(correctionVisible, 'DBGCOR')
 }
 
-async function submitCorrection() {
-  if (!correctionFormRef.value) return
-  const valid = await correctionFormRef.value.validate().catch(() => false)
-  if (!valid) return
-
-  saving.value = true
-  try {
-    await correctDebugOrder({
-      requestId: newRequestId('DBGCOR'),
-      orderNo: orderNo.value,
-      businessVersion: businessVersion(),
-      relatedRoundNo: correctionForm.relatedRoundNo,
-      correctionType: correctionForm.correctionType,
-      reason: correctionForm.reason.trim()
-    })
-    ElMessage.success('已追加纠错轮')
-    correctionVisible.value = false
-    await reload()
-  } finally {
-    saving.value = false
-  }
+function submitCorrection() {
+  if (!judgedRounds.value.some(item => item.roundNo === correctionForm.relatedRoundNo)) return
+  return submitAction(correctionFormRef, canCorrection, correctDebugOrder, () => ({
+    relatedRoundNo: correctionForm.relatedRoundNo,
+    correctionType: correctionForm.correctionType,
+    reason: correctionForm.reason.trim()
+  }), '已追加纠错轮')
 }
 
-function onSupplement(attachment) {
-  supplementTarget.value = attachment
-}
-
-async function onUploaded() {
-  supplementTarget.value = null
-  await reload()
-}
-
-onMounted(reload)
+watch(orderNo, () => {
+  activeForm = null
+  // 同路由切换单号时 Vue 复用组件，先清除上一张单的资料和操作弹窗。
+  detail.value = null
+  rebuildVisible.value = false
+  publishVisible.value = false
+  reissueVisible.value = false
+  voidVisible.value = false
+  correctionVisible.value = false
+  reload()
+}, { immediate: true })
 </script>
 
 <style scoped>

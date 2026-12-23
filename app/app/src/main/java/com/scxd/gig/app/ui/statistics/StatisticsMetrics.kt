@@ -32,6 +32,11 @@ internal fun StatisticsTiming.sample(label: String, value: Long?, finished: Bool
     else -> TimeUtil.minutesText(value, "未采集")
 }
 
+/** 在办单已有完工轮次时展示累计分钟；倒置轮次另有异常提示，不覆盖其他有效轮次。 */
+internal fun StatisticsTiming.repairSample(done: Boolean): String =
+    if (!done && repairMinutes != null && repairMinutes >= 0) TimeUtil.minutesText(repairMinutes, "未采集")
+    else sample("维修工时", repairMinutes, done)
+
 /** 主卡顺序与原型一致。旧服务未提供样本字段时保留无数据提示，不允许按不存在的指标下钻。 */
 internal fun statisticsCards(debug: Boolean, totals: Map<String, Double?>): List<StatisticsCard> {
     fun count(key: String) = totals[key]?.toLong()

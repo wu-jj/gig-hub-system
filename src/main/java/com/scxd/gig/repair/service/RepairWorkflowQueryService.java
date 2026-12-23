@@ -1,5 +1,6 @@
 package com.scxd.gig.repair.service;
 
+import com.scxd.gig.audit.enums.AuditBusinessType;
 import com.scxd.gig.audit.repository.BizEventRepository;
 import com.scxd.gig.repair.access.RepairWorkflowAccess;
 import com.scxd.gig.repair.dto.RepairAssignmentDTO;
@@ -65,8 +66,9 @@ public class RepairWorkflowQueryService {
         List<String> actions = access.actions(operator, order, history,
                 issues.stream().anyMatch(RepairExceptionDTO::canApprove),
                 issues.stream().anyMatch(RepairExceptionDTO::canResolve), ready);
-        if (actions.contains("TAKE_OVER") && events.existsByBusinessNoAndActionAndOperatorIdAndOccurredAtGreaterThanEqual(
-                order.getRepairNo(), "TAKE_OVER", operator.userId(), order.getStatusChangedAt())) {
+        if (actions.contains("TAKE_OVER")
+                && events.existsByBusinessTypeAndBusinessNoAndActionAndOperatorIdAndOccurredAtGreaterThanEqual(
+                AuditBusinessType.REPAIR, order.getRepairNo(), "TAKE_OVER", operator.userId(), order.getStatusChangedAt())) {
             actions = actions.stream().filter(action -> !"TAKE_OVER".equals(action)).toList();
         }
         return new WorkflowView(records, issues, actions, name(people.get(order.getCurrentHandlerId())));

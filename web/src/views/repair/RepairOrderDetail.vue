@@ -13,13 +13,23 @@
               <el-tag v-if="isTerminal" size="small" type="info">终态</el-tag>
             </div>
             <div class="header-actions">
-              <el-button v-if="canConfirm" type="primary" @click="openConfirm">提交验收结论</el-button>
-              <el-button v-if="canVoid" type="danger" plain @click="openVoid">作废</el-button>
-              <el-button @click="reload">刷新</el-button>
+              <el-button v-if="canVoid || voidBlocked" type="danger" plain :disabled="saving || voidBlocked" @click="openVoid">作废</el-button>
+              <el-button :disabled="saving" @click="reload">刷新</el-button>
             </div>
           </div>
         </template>
 
+        <div v-if="canConfirm" class="confirm-repair">
+          <span>第 {{ order.currentRoundNo }} 轮 · 请先核实设备已正常运行，确认成功后结单。现场确认照选填。</span>
+          <el-input v-model="successNote" placeholder="验收成功说明（选填）" maxlength="500" :disabled="saving" />
+          <div>
+            <el-button type="primary" :disabled="saving" @click="submitConfirm('SUCCESS')">确认维修成功</el-button>
+            <el-button type="danger" plain :disabled="saving" @click="openRework">退回返工</el-button>
+          </div>
+        </div>
+        <el-alert v-if="voidBlocked" type="warning" :closable="false" style="margin-bottom: 12px">
+          存在未处置的采购单，请先完成采购处置再作废维修单。
+        </el-alert>
         <el-descriptions :column="3" size="small" border>
           <el-descriptions-item label="维修单号">{{ order.repairNo }}</el-descriptions-item>
           <el-descriptions-item label="报修对象">
@@ -195,7 +205,7 @@
           </div>
         </template>
 
-        <div v-if="canUpload && !supplementTarget" class="upload-row">
+        <div v-if="(canFault || canConfirmPhoto) && !supplementTarget" class="upload-row">
           <AttachmentUploader
             biz-type="REPAIR"
             :biz-no="order.repairNo"
@@ -208,7 +218,7 @@
           <AttachmentUploader
             biz-type="REPAIR"
             :biz-no="order.repairNo"
-            v-if="canConfirm"
+            v-if="canConfirmPhoto"
             stage="CONFIRM"
             :round-no="order.currentRoundNo ?? null"
             :machine-code="order.machineCode || ''"
@@ -216,13 +226,14 @@
           />
         </div>
 
-        <div v-if="supplementTarget" style="margin-bottom: 12px">
+        <div v-if="supplementTarget && canSupplement(supplementTarget)" style="margin-bottom: 12px">
           <AttachmentUploader
             biz-type="REPAIR"
             :biz-no="order.repairNo"
             stage="SUPPLEMENT"
             :round-no="supplementTarget.roundNo ?? order.currentRoundNo ?? null"
             :machine-code="order.machineCode || ''"
+            :dispatch-no="supplementTarget.dispatchNo ?? null"
             :related-original-no="supplementTarget.attachmentNo"
             @uploaded="onUploaded"
           />
@@ -234,7 +245,7 @@
 
         <AttachmentGallery
           :attachments="detail.attachments"
-          :allow-supplement="canUpload"
+          :allow-supplement="canFault || canConfirmPhoto"
           :supplement-filter="canSupplement"
           @supplement="onSupplement"
         />
@@ -248,48 +259,29 @@
       <el-empty v-if="!order && !loading" description="维修单不存在或无权查看" />
     </div>
 
-    <el-dialog v-model="confirmVisible" title="提交验收结论" width="520px">
+    <el-dialog v-model="confirmVisible" title="退回返工" width="520px">
       <el-alert type="info" :closable="false" style="margin-bottom: 12px">
-        本轮只产生一次有效结论；两位有权主任竞争时只接受首个有效结论。通过后结单。返工会追加新轮，原维修员不能继续时转为待交接。
+        第 {{ order?.currentRoundNo }} 轮退回后，原单保留本轮记录并追加返工轮次。原维修员不能继续时转为待交接。
       </el-alert>
-      <el-form ref="confirmFormRef" :model="confirmForm" :rules="confirmRules" label-width="110px">
-        <el-form-item label="确认轮次">
-          <el-input :model-value="`第 ${order?.currentRoundNo ?? '-'} 轮`" disabled />
-        </el-form-item>
-        <el-form-item label="确认结论" prop="result">
-          <el-radio-group v-model="confirmForm.result">
-            <el-radio value="SUCCESS">维修成功</el-radio>
-            <el-radio value="REWORK">返工</el-radio>
-          </el-radio-group>
-        </el-form-item>
-        <el-form-item
-          label="结论说明"
-          prop="reason"
-          :required="confirmForm.result === 'REWORK'"
-        >
-          <el-input
-            v-model="confirmForm.reason"
-            type="textarea"
-            :rows="3"
-            maxlength="500"
-            show-word-limit
-            :placeholder="confirmForm.result === 'REWORK' ? '返工必须说明原因' : '可不填'"
-          />
-        </el-form-item>
-      </el-form>
+      <el-input v-model="reworkReason" type="textarea" :rows="3" maxlength="500" show-word-limit
+                :disabled="saving" placeholder="请填写返工原因（必填）" />
       <template #footer>
         <el-button @click="confirmVisible = false">取消</el-button>
-        <el-button type="primary" :loading="saving" @click="submitConfirm">提交结论</el-button>
+        <el-button type="danger" :loading="saving" :disabled="!canConfirm || !reworkReason.trim()"
+                   @click="submitConfirm('REWORK')">确认退回返工</el-button>
       </template>
     </el-dialog>
 
     <el-dialog v-model="voidVisible" title="作废维修单" width="520px">
       <el-alert type="warning" :closable="false" style="margin-bottom: 12px">
-        作废后原记录、轮次、附件与采购全部保留；仍存在未处置采购时服务端会拒绝作废，需先完成采购处置。
+        作废后原记录、轮次、附件与采购全部保留。
       </el-alert>
       <el-form ref="voidFormRef" :model="voidForm" :rules="voidRules" label-width="110px">
-        <el-form-item label="关联原单">
-          <el-input v-model.trim="voidForm.relatedRepairNo" maxlength="32" placeholder="重复报修时填写保留的工单号" />
+        <el-form-item v-if="order?.relatedRepairNo" label="已关联工单">
+          {{ order.relatedRepairNo }}（不能覆盖）
+        </el-form-item>
+        <el-form-item v-else label="重复报修保留单">
+          <el-input v-model.trim="voidForm.relatedRepairNo" maxlength="32" placeholder="重复报修时填写本车间同一对象的其他未作废工单号" />
         </el-form-item>
         <el-form-item label="作废原因" prop="reason">
           <el-input
@@ -311,7 +303,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { useAuthStore } from '@/stores/auth'
@@ -346,32 +338,17 @@ const detail = ref(null)
 const supplementTarget = ref(null)
 
 const confirmVisible = ref(false)
-const confirmFormRef = ref()
-const confirmForm = reactive({ result: 'SUCCESS', reason: '' })
+const successNote = ref('')
+const reworkReason = ref('')
+const confirmRequest = requestForForm('REPCFM')
 
 const voidVisible = ref(false)
 const voidFormRef = ref()
 const voidForm = reactive({ reason: '', relatedRepairNo: '' })
 let formRequest
 
-const confirmRules = {
-  result: [{ required: true, message: '请选择确认结论', trigger: 'change' }],
-  reason: [
-    {
-      validator: (_rule, value, callback) => {
-        if (confirmForm.result === 'REWORK' && !String(value ?? '').trim()) {
-          callback(new Error('返工必须填写原因'))
-          return
-        }
-        callback()
-      },
-      trigger: 'blur'
-    }
-  ]
-}
-
 const voidRules = {
-  reason: [{ required: true, message: '请填写作废原因', trigger: 'blur' }]
+  reason: [{ required: true, whitespace: true, message: '请填写作废原因', trigger: 'blur' }]
 }
 
 const order = computed(() => detail.value?.order ?? null)
@@ -388,36 +365,57 @@ const isTerminal = computed(() => ['SUCCESS', 'VOIDED'].includes(order.value?.st
 
 const canConfirm = computed(
   () =>
+    !loading.value && order.value?.repairNo === repairNo.value && order.value?.businessVersion != null &&
     auth.has(PERM.REPAIR_CONFIRM) && detail.value?.availableActions?.includes('CONFIRM') &&
     order.value?.status === 'WAIT_CONFIRM' &&
     !!currentRound.value &&
     !currentRound.value.confirmResult
 )
 
-const canVoid = computed(() => auth.has(PERM.REPAIR_VOID) && detail.value?.availableActions?.includes('VOID') && !isTerminal.value)
+const voidBlocked = computed(() => auth.has(PERM.REPAIR_VOID) && !isTerminal.value
+  && detail.value?.voidBlockedByPurchase === true)
+const canVoid = computed(() => auth.has(PERM.REPAIR_VOID) && !voidBlocked.value
+  && detail.value?.availableActions?.includes('VOID') && !isTerminal.value)
 
-const canFault = computed(() => auth.has(PERM.REPAIR_CREATE) && auth.roles.includes('车间主任')
-  && auth.workshopId === order.value?.workshopId && !isTerminal.value)
-const canUpload = computed(() => auth.has(PERM.ATTACHMENT_UPLOAD) && (canFault.value || canConfirm.value))
+// 升级经办人可以验收，但上传确认照仍需属于本车间。
+const canUpload = computed(() => auth.has(PERM.ATTACHMENT_UPLOAD) && !auth.roles.includes('超级管理员')
+  && auth.workshopId != null && auth.workshopId === order.value?.workshopId
+  && !!currentRound.value && !isTerminal.value)
+const canFault = computed(() => canUpload.value && auth.has(PERM.REPAIR_CREATE) && auth.roles.includes('车间主任'))
+const canConfirmPhoto = computed(() => canUpload.value && canConfirm.value)
 
 function canSupplement(item) {
-  return item.uploaderId === auth.userId && item.roundNo === order.value?.currentRoundNo
-    && ((item.stage === 'FAULT' && canFault.value) || (item.stage === 'CONFIRM' && canConfirm.value))
+  return item.bizType === 'REPAIR' && item.bizNo === order.value?.repairNo
+    && item.uploaderId === auth.userId && item.roundNo === order.value?.currentRoundNo
+    && ((item.stage === 'FAULT' && canFault.value) || (item.stage === 'CONFIRM' && canConfirmPhoto.value))
 }
 
+let detailRequest = 0
 async function reload() {
   if (!repairNo.value) return
+  const id = ++detailRequest
   loading.value = true
   try {
-    detail.value = await repairOrderDetail(repairNo.value)
+    const result = await repairOrderDetail(repairNo.value)
+    if (id !== detailRequest) return
+    if (result?.order?.businessVersion !== order.value?.businessVersion) {
+      confirmVisible.value = voidVisible.value = false
+      successNote.value = reworkReason.value = ''
+    }
+    detail.value = result
+    if (supplementTarget.value && !canSupplement(supplementTarget.value)) supplementTarget.value = null
   } catch {
-    detail.value = null
+    if (id === detailRequest) detail.value = null
   } finally {
-    loading.value = false
+    if (id === detailRequest) loading.value = false
   }
 }
 
 function goBack() {
+  if (window.history.state?.fromOrderList === 'RepairOrderList') {
+    router.back()
+    return
+  }
   router.push({ name: 'RepairOrderList' })
 }
 
@@ -429,32 +427,33 @@ function businessVersion() {
   return order.value?.businessVersion ?? null
 }
 
-function openConfirm() {
-  formRequest = requestForForm('REPCFM')
-  confirmForm.result = 'SUCCESS'
-  confirmForm.reason = ''
+function openRework() {
+  if (!canConfirm.value || saving.value) return
+  reworkReason.value = ''
   confirmVisible.value = true
 }
 
-async function submitConfirm() {
-  if (!confirmFormRef.value) return
-  const valid = await confirmFormRef.value.validate().catch(() => false)
-  if (!valid) return
+async function submitConfirm(result) {
+  if (saving.value || !canConfirm.value || !['SUCCESS', 'REWORK'].includes(result)) return
+  const source = order.value
+  const reason = result === 'REWORK' ? reworkReason.value.trim() : successNote.value.trim()
+  if (result === 'REWORK' && (!confirmVisible.value || !reason)) return
 
   saving.value = true
   try {
-    await confirmRepairOrder(formRequest({
-      repairNo: repairNo.value,
-      roundNo: order.value?.currentRoundNo ?? null,
-      businessVersion: businessVersion(),
-      result: confirmForm.result,
-      reason: confirmForm.reason.trim() || undefined
+    await confirmRepairOrder(confirmRequest({
+      repairNo: source.repairNo,
+      roundNo: source.currentRoundNo,
+      businessVersion: source.businessVersion,
+      result,
+      reason: reason || undefined
     }))
-    ElMessage.success(confirmForm.result === 'SUCCESS' ? '已确认维修成功' : '已退回返工')
+    if (source !== order.value) return
+    ElMessage.success(result === 'SUCCESS' ? '已确认维修成功' : '已退回返工')
     confirmVisible.value = false
     await reload()
   } catch (error) {
-    if ([403, 409].includes(error.code)) {
+    if (source === order.value && [403, 409].includes(error.code)) {
       confirmVisible.value = false
       voidVisible.value = false
       await reload()
@@ -465,6 +464,7 @@ async function submitConfirm() {
 }
 
 function openVoid() {
+  if (!canVoid.value) return
   formRequest = requestForForm('REPVOID')
   voidForm.relatedRepairNo = ''
   voidForm.reason = ''
@@ -472,9 +472,10 @@ function openVoid() {
 }
 
 async function submitVoid() {
-  if (!voidFormRef.value) return
+  if (saving.value || !canVoid.value || !voidFormRef.value) return
+  const source = order.value
   const valid = await voidFormRef.value.validate().catch(() => false)
-  if (!valid) return
+  if (!valid || saving.value || !canVoid.value || !voidVisible.value || source !== order.value) return
 
   saving.value = true
   try {
@@ -499,6 +500,7 @@ async function submitVoid() {
 }
 
 function onSupplement(attachment) {
+  if (!canSupplement(attachment)) return
   supplementTarget.value = attachment
 }
 
@@ -507,10 +509,21 @@ async function onUploaded() {
   await reload()
 }
 
-onMounted(reload)
+watch(repairNo, () => {
+  detail.value = supplementTarget.value = null
+  confirmVisible.value = voidVisible.value = false
+  successNote.value = reworkReason.value = ''
+  reload()
+}, { immediate: true })
 </script>
 
 <style scoped>
+.confirm-repair {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
 .detail-header {
   margin-bottom: 12px;
 }

@@ -96,24 +96,24 @@ fun PendingPhotosScreen(
             }
 
             NoticeBanner(
-                text = "未确认的照片不计入有效凭证。被服务端拒绝的照片重试不会变好，" +
-                    "通常是阶段、轮次或采购版本已变，需要回单据重拍或直接放弃。",
+                text = "未确认的照片不计入有效凭证。标有“需手动重试”的照片请逐张点“重试上传”。" +
+                    "已拒绝的照片请查看原因并核对原单。",
                 tone = Tone.NEUTRAL
             )
 
             SectionCard {
                 Text(
-                    text = "共 ${state.records.size} 张 · 可重试 ${state.retryableCount} · " +
-                        "被拒绝 ${state.rejectedCount}",
+                    text = "共 ${state.records.size} 张 · 自动 ${state.automaticCount} · " +
+                        "手动 ${state.manualCount} · 已拒绝 ${state.rejectedCount}",
                     style = MaterialTheme.typography.bodyMedium
                 )
                 Spacer(Modifier.height(8.dp))
                 Button(
                     onClick = viewModel::syncAll,
-                    enabled = !state.syncing && state.retryableCount > 0,
+                    enabled = !state.syncing && state.automaticCount > 0,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(if (state.syncing) "正在同步…" else "立即同步可重试的照片")
+                    Text(if (state.syncing) "正在同步…" else "批量同步（${state.automaticCount} 张）")
                 }
             }
 
@@ -141,6 +141,7 @@ fun PendingPhotosScreen(
                     items(state.records, key = { it.clientRecordId }) { record ->
                         PendingPhotoCard(
                             record = record,
+                            enabled = !state.syncing,
                             repository = attachmentRepository,
                             onRetry = { viewModel.retry(record) },
                             onDiscard = { viewModel.discard(record) }

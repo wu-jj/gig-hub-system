@@ -6,6 +6,7 @@ import com.scxd.gig.app.core.network.ApiException
 import com.scxd.gig.app.core.util.PendingRequestIds
 import com.scxd.gig.app.data.model.PurchaseApplyRequest
 import com.scxd.gig.app.data.model.PurchaseItemRequest
+import com.scxd.gig.app.data.model.PurchaseOrderDetailDto
 import com.scxd.gig.app.data.repository.PurchaseRepository
 import com.scxd.gig.app.ui.common.Tone
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -13,14 +14,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import java.math.BigDecimal
 
 /**
  * 采购申请与驳回后重提。
  *
  * previousPurchaseNo 非空即为重提：服务端沿用原采购组并递增版本，旧版本明细与驳回原因保持不变。
- * 物品行必须完整（名称、规格、数量、用途），数量为正数且最多 3 位小数——端侧先拦一层，
- * 避免现场写完一整屏才被服务端按行退回。
+ * 每行需填写名称、规格及正整数数量，用途选填。旧版本有小数时保留原文供维修员核对。
  */
 class PurchaseApplyViewModel(
     private val repairNo: String,
@@ -33,7 +32,7 @@ class PurchaseApplyViewModel(
         val name: String = "",
         val specification: String = "",
         val quantity: String = "",
-        val unit: String = "",
+        val unit: String = "件",
         val purpose: String = ""
     ) {
         val quantityError: String? get() = quantityProblem(quantity)
@@ -41,8 +40,7 @@ class PurchaseApplyViewModel(
         val valid: Boolean
             get() = name.trim().isNotEmpty() &&
                 specification.trim().isNotEmpty() &&
-                quantityError == null &&
-                purpose.trim().isNotEmpty()
+                quantityError == null
     }
 
     data class UiState(
@@ -54,7 +52,7 @@ class PurchaseApplyViewModel(
         val createdPurchaseNo: String? = null
     ) {
         val canSubmit: Boolean
-            get() = !submitting && items.isNotEmpty() && items.all { it.valid }
+            get() = !submitting && createdPurchaseNo == null && items.isNotEmpty() && items.all { it.valid }
     }
 
     private val _state = MutableStateFlow(UiState())
@@ -62,6 +60,25 @@ class PurchaseApplyViewModel(
 
     /** 带上了被驳回版本号即为重提，界面据此切换标题与提示。 */
     val isResubmit: Boolean get() = !previousPurchaseNo.isNullOrBlank()
+
+    init {
+        if (!previousPurchaseNo.isNullOrBlank()) {
+            _state.value = UiState(items = emptyList(), message = "正在读取原采购明细…")
+            viewModelScope.launch {
+                val response = repository.detail(previousPurchaseNo)
+                val drafts = response.getOrNull()?.rejectedItems(repairNo, previousPurchaseNo)
+                // 不跨版本复制照片。读取失败时保留原单号，返回详情可重新读取。
+                _state.update { current ->
+                    if (drafts.isNullOrEmpty()) {
+                        val reason = response.exceptionOrNull()?.message ?: "原申请已变更或缺少明细"
+                        current.copy(message = "$reason，请返回采购详情刷新后重试", messageTone = Tone.DANGER)
+                    } else {
+                        current.copy(items = drafts, message = null)
+                    }
+                }
+            }
+        }
+    }
 
     /** 同一意图重试复用同一个 requestId，成功后作废。 */
     private val pending = PendingRequestIds<PurchaseApplyRequest>()
@@ -76,7 +93,7 @@ class PurchaseApplyViewModel(
     }
 
     fun addItem() {
-        _state.update { it.copy(items = it.items + ItemDraft()) }
+        _state.update { if (it.items.isEmpty()) it else it.copy(items = it.items + ItemDraft()) }
     }
 
     /** 至少保留一行：只剩一行时只清空内容，不让用户提交出空明细。 */
@@ -96,9 +113,8 @@ class PurchaseApplyViewModel(
         val current = _state.value
         if (!current.canSubmit) return
 
+        _state.update { it.copy(submitting = true, message = null) }
         viewModelScope.launch {
-            _state.update { it.copy(submitting = true, message = null) }
-
             val request = PurchaseApplyRequest(
                 requestId = "",
                 repairNo = repairNo,
@@ -108,8 +124,8 @@ class PurchaseApplyViewModel(
                     PurchaseItemRequest(
                         name = item.name.trim(),
                         specification = item.specification.trim(),
-                        quantity = item.quantity.trim().toBigDecimalOrNull()?.toDouble() ?: 0.0,
-                        unit = item.unit.trim().takeIf { it.isNotEmpty() },
+                        quantity = item.quantity.trim().toInt(),
+                        unit = item.unit.trim().ifEmpty { "件" },
                         purpose = item.purpose.trim()
                     )
                 },
@@ -148,13 +164,31 @@ class PurchaseApplyViewModel(
     }
 }
 
-/** 数量校验：正数、最多 3 位小数、整数部分不超过 9 位，与服务端约束一致。 */
+/** 按原型只接受十进制正整数，保留原有九位上限。 */
 private fun quantityProblem(text: String): String? {
     val value = text.trim()
     if (value.isEmpty()) return "数量必填"
-    val number = value.toBigDecimalOrNull() ?: return "数量必须是数字"
-    if (number <= BigDecimal.ZERO) return "数量必须为正数"
-    if (number.scale() > 3) return "最多保留 3 位小数"
-    if (number.precision() - number.scale() > 9) return "整数部分最多 9 位"
+    if (value.any { it !in '0'..'9' } || value.all { it == '0' }) return "请输入正整数数量"
+    if (value.trimStart('0').length > 9) return "数量最多 9 位"
     return null
+}
+
+/** 只允许最新、同单的驳回版本作为新申请的物品草稿。 */
+internal fun PurchaseOrderDetailDto.rejectedItems(
+    repairNo: String,
+    previousNo: String
+): List<PurchaseApplyViewModel.ItemDraft> {
+    val previous = order ?: return emptyList()
+    if (previous.purchaseNo != previousNo || previous.repairNo != repairNo || previous.status != "REJECTED" ||
+        versions.any { (it.version ?: 0) > (previous.version ?: 0) }) return emptyList()
+    return items.map { item ->
+        PurchaseApplyViewModel.ItemDraft(
+            name = item.name.orEmpty(),
+            specification = item.specification.orEmpty(),
+            // 库中整件数可能带三位零。实际小数原样显示，要求经办人核实后再提交。
+            quantity = item.quantity.orEmpty().replace(Regex("\\.0+$"), ""),
+            unit = item.unit?.takeIf { it.isNotBlank() } ?: "件",
+            purpose = item.purpose.orEmpty()
+        )
+    }
 }

@@ -577,6 +577,8 @@ public class RepairOrderService {
                 && rounds.stream().anyMatch(round -> Objects.equals(order.getCurrentRoundNo(), round.getRoundNo())
                 && round.isArrived() && round.isFinished() && !round.isConfirmRequested());
         RepairWorkflowQueryService.WorkflowView view = workflowQuery.detailView(order, operator, ready);
+        RepairWorkflowAccess.DetailActions actions = workflowAccess.detailActions(
+                order, view.actions(), repairPurchaseGuardProvider.getIfAvailable());
         LocalDateTime estimateAt = order.getStatus().isTerminal() ? null : now;
         return new RepairOrderDetailDTO(
                 RepairOrderDTO.of(order),
@@ -586,10 +588,11 @@ public class RepairOrderService {
                 attachmentRepository.findByBizTypeAndBizNoOrderByUploadedAtAscIdAsc(AttachmentBizType.REPAIR,
                                 order.getRepairNo())
                         .stream().map(AttachmentDTO::of).toList(),
-                auditService.trace(order.getRepairNo()),
+                auditService.trace(AuditBusinessType.REPAIR, order.getRepairNo()),
                 timing(order, rounds, waitRecords, now),
                 purchaseGroups(operator, order),
-                view.assignments(), view.exceptions(), view.actions(), view.handlerName()
+                view.assignments(), view.exceptions(), actions.availableActions(), view.handlerName(),
+                actions.voidBlockedByPurchase()
         );
     }
 

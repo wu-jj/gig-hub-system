@@ -1,5 +1,6 @@
 package com.scxd.gig.repair.service;
 
+import com.scxd.gig.audit.enums.AuditBusinessType;
 import com.scxd.gig.audit.repository.BizEventRepository;
 import com.scxd.gig.repair.access.RepairWorkflowAccess;
 import com.scxd.gig.repair.entity.RepairAssignment;
@@ -38,6 +39,20 @@ class RepairWorkflowQueryServiceTest {
     @Mock private ShiftRepository shifts;
     @Mock private OperatorContext operator;
     @InjectMocks private RepairWorkflowQueryService query;
+
+    @Test
+    @DisplayName("同号事件只按本维修单、当前操作者和本阶段判定是否已接管")
+    void takeOverOnlyCountsCurrentRepair() {
+        when(operator.userId()).thenReturn(6L);
+        when(assignments.history(order)).thenReturn(List.of(main));
+        when(access.actions(operator, order, List.of(main), false, false, false))
+                .thenReturn(List.of("TAKE_OVER", "REASSIGN"));
+        when(events.existsByBusinessTypeAndBusinessNoAndActionAndOperatorIdAndOccurredAtGreaterThanEqual(
+                AuditBusinessType.REPAIR, order.getRepairNo(), "TAKE_OVER", 6L, order.getStatusChangedAt()))
+                .thenReturn(false, true);
+        assertThat(query.view(order, operator, false).actions()).containsExactly("TAKE_OVER", "REASSIGN");
+        assertThat(query.view(order, operator, false).actions()).containsExactly("REASSIGN");
+    }
 
     @Test
     @DisplayName("按批次批量匹配主修与替班协作，跨年夜班保留真实下班日，回执互不影响")

@@ -103,13 +103,14 @@ internal fun RepairActionPanel(
     }
 }
 
-/** 常用现场操作始终可达。退回与通过共用验收弹窗，退回仍须填写原因。 */
+/** 常用现场操作始终可达。确认成功直接提交，退回需单独填写原因。 */
 @Composable
 internal fun RepairActionDock(
     detail: RepairOrderDetailDto,
     actions: RepairActions,
     enabled: Boolean,
     viewModel: RepairDetailViewModel,
+    successNote: String,
     onArrival: () -> Unit,
     onCompletion: () -> Unit,
     onResume: () -> Unit,
@@ -117,9 +118,8 @@ internal fun RepairActionDock(
     onBack: () -> Unit
 ) {
     val order = detail.order ?: return
-    val missing = missingRepairPhotos(detail.attachments, order.currentRoundNo)
     val primary = actions.primary
-    var rework by remember(order.businessVersion) { mutableStateOf<Boolean?>(null) }
+    var rework by remember(order.businessVersion) { mutableStateOf(false) }
     ActionBar {
         if (RepairAction.DECLINE in actions.actions) {
             OutlinedButton(onClick = { viewModel.workflow(RepairAction.DECLINE) },
@@ -136,35 +136,34 @@ internal fun RepairActionDock(
         }
         val label = when {
             primary == RepairAction.CONFIRM -> "确认维修成功"
-            primary == RepairAction.START && order.status == "REWORKING" -> "开始返工"
-            primary == RepairAction.REQUEST_CONFIRM -> "通知主任到场验收"
             primary != null -> primary.label
             actions.resumePurchase -> "待料恢复维修"
-            actions.arrivalPhoto && "到岗照" in missing -> "拍到岗照"
-            actions.completionPhoto && "完工照" in missing -> "拍完工照"
+            actions.missingPhotoAssignment -> "刷新派工"
+            actions.arrivalPhoto -> "拍到岗照"
+            actions.completionPhoto -> "拍完工照"
             else -> "返回列表"
         }
         Button(onClick = {
             when {
-                primary == RepairAction.CONFIRM -> rework = false
+                primary == RepairAction.CONFIRM -> viewModel.confirm("SUCCESS", successNote.trim())
                 primary == RepairAction.ACCEPT -> viewModel.accept()
                 primary == RepairAction.REQUEST_CONFIRM -> viewModel.requestConfirm(null)
                 primary != null -> viewModel.workflow(primary)
                 actions.resumePurchase -> onResume()
-                actions.arrivalPhoto && "到岗照" in missing -> onArrival()
-                actions.completionPhoto && "完工照" in missing -> onCompletion()
+                actions.missingPhotoAssignment -> viewModel.refresh()
+                actions.arrivalPhoto -> onArrival()
+                actions.completionPhoto -> onCompletion()
                 else -> onBack()
             }
         }, enabled = enabled, modifier = Modifier.weight(1f)) { Text(label) }
     }
-    if (rework != null && primary == RepairAction.CONFIRM) {
-        RepairConfirmDialog(
-            initialRework = rework == true,
-            onConfirm = { result, reason ->
-                rework = null
-                viewModel.confirm(result, reason)
+    if (rework && primary == RepairAction.CONFIRM && enabled) {
+        RepairReworkDialog(
+            onConfirm = { reason ->
+                rework = false
+                viewModel.confirm("REWORK", reason)
             },
-            onDismiss = { rework = null }
+            onDismiss = { rework = false }
         )
     }
 }

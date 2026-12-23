@@ -74,7 +74,7 @@ class RepairLifecycleTest {
     }
 
     @Test
-    @DisplayName("确认接单一次写入本人回执，但必须另行手动开工")
+    @DisplayName("确认接单一次写入本人回执，不提前记录开工时间")
     void acceptAndStartAreDistinct() {
         RepairOrder order = order();
         RepairAssignment item = main(order);

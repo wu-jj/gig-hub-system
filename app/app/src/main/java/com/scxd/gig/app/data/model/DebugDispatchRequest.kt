@@ -3,7 +3,7 @@ package com.scxd.gig.app.data.model
 import kotlinx.serialization.Serializable
 
 /**
- * 五项准备已逐项确认时，一次业务请求创建调试单并派发。
+ * 四项必备条件确认后一次创建并派发，其他物品按实际勾选结果提交。
  * requestId 用于幂等重试。指定派单传 assigneeId，随机派单由服务端从本车间候选中选择。
  */
 @Serializable

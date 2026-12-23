@@ -22,6 +22,8 @@ import java.util.List;
  * @param preparationDescription 准备说明，明确缺什么、需要处理什么
  * @param expectedAt             期望完成时间，选填
  * @param remark                 派单备注，选填
+ * @param sourceOrderNo          关联重建时的已作废调试单号，与原单版本同时提供
+ * @param sourceBusinessVersion  关联重建时的原单业务版本
  */
 @Schema(description = "保存调试单待准备")
 public record DebugOrderCreateCommand(
@@ -60,6 +62,13 @@ public record DebugOrderCreateCommand(
 
         @Schema(description = "派单备注")
         @Size(max = 1000, message = "备注长度不能超过 1000")
-        String remark
+        String remark,
+
+        @Schema(description = "已作废的原调试单号，仅关联重建时与原单业务版本一并提交")
+        @Size(max = 32, message = "原调试单号长度不能超过 32")
+        String sourceOrderNo,
+
+        @Schema(description = "原调试单业务版本，仅关联重建时与原单号一并提交")
+        Integer sourceBusinessVersion
 ) {
 }

@@ -26,10 +26,16 @@ public record TodoDTO(
         @Schema(description = "生成时间")
         LocalDateTime createdAt,
         @Schema(description = "关闭时间")
-        LocalDateTime closedAt
+        LocalDateTime closedAt,
+        @Schema(description = "主任本人待确认维修单的报修时间，其他待办或无权查看时为空")
+        LocalDateTime repairDispatchedAt
 ) {
 
     public static TodoDTO of(BizTodo todo) {
+        return of(todo, null);
+    }
+
+    public static TodoDTO of(BizTodo todo, LocalDateTime repairDispatchedAt) {
         return new TodoDTO(
                 todo.getTodoNo(),
                 todo.getOwnerId(),
@@ -38,7 +44,8 @@ public record TodoDTO(
                 todo.getBizNo(),
                 todo.getStatus() == null ? null : todo.getStatus().name(),
                 todo.getCreatedAt(),
-                todo.getClosedAt()
+                todo.getClosedAt(),
+                repairDispatchedAt
         );
     }
 }

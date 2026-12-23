@@ -16,7 +16,7 @@ public enum RepairOrderStatus {
      */
     WAIT_ACCEPT,
 
-    /** 本人已收到并承接，等待手动开工。 */
+    /** 本人已收到并承接，等待到岗拍照开工。 */
     ACCEPTED,
 
     /** 无法承接、超时未响应或申请协助，等待领导核实。 */
@@ -54,6 +54,11 @@ public enum RepairOrderStatus {
      * 已作废：原记录与采购保留，单列统计
      */
     VOIDED;
+
+    /** 本轮尚待主修开工，普通接单与原主修返工沿用同一规则。 */
+    public boolean awaitingStart() {
+        return this == ACCEPTED || this == REWORKING;
+    }
 
     /**
      * 是否已到终态，终态单据只读。

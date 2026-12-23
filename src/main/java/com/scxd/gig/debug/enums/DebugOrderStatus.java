@@ -51,6 +51,11 @@ public enum DebugOrderStatus {
         return this == QUALIFIED || this == VOIDED;
     }
 
+    /** 调试员接单后及返工执行中可追加执行照并主动送检。 */
+    public boolean isExecuting() {
+        return this == DEBUGGING || this == REWORKING;
+    }
+
     public static DebugOrderStatus of(String value) {
         if (value == null || value.isBlank()) {
             return null;

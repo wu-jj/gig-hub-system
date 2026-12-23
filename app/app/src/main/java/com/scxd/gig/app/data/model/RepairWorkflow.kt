@@ -9,7 +9,7 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class RepairAssignmentDto(
     val id: Long,
-    val assignmentNo: Int,
+    val assignmentNo: Int? = null,
     val roundNo: Int? = null,
     val employeeId: Long,
     val employeeName: String? = null,

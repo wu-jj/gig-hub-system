@@ -122,7 +122,7 @@ internal fun RepairHistory(detail: RepairOrderDetailDto) {
                 val employee = detail.assignments.firstOrNull { it.id == item.assignmentId }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        listOfNotNull(item.typeLabel, employee?.let { "第 ${it.assignmentNo} 批 ${it.displayLabel}" }).joinToString(" · "),
+                        listOfNotNull(item.typeLabel, employee?.let { "第 ${it.assignmentNo ?: "-"} 批 ${it.displayLabel}" }).joinToString(" · "),
                         style = MaterialTheme.typography.titleSmall,
                         modifier = Modifier.weight(1f)
                     )
@@ -160,7 +160,7 @@ internal fun RepairHistory(detail: RepairOrderDetailDto) {
                     else -> item.status
                 }
                 Text(
-                    "第 ${item.roundNo ?: "-"} 轮 / 第 ${item.assignmentNo} 批 · $role ${item.displayLabel} · $stage",
+                    "第 ${item.roundNo ?: "-"} 轮 / 第 ${item.assignmentNo ?: "-"} 批 · $role ${item.displayLabel} · $stage",
                     style = MaterialTheme.typography.titleSmall
                 )
                 ExecutionShift(item)

@@ -31,11 +31,20 @@ public class PurchaseRepairGuard implements RepairPurchaseGuard {
 
     private final PurchaseOrderRepository purchaseOrderRepository;
 
+    private List<PurchaseOrder> openPurchases(String repairNo) {
+        return purchaseOrderRepository.findByRepairNoAndStatusInOrderBySubmittedAtAscIdAsc(repairNo, OPEN_STATUSES);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public boolean hasOpenPurchase(String repairNo) {
+        return !openPurchases(repairNo).isEmpty();
+    }
+
     @Override
     @Transactional(readOnly = true)
     public void requireNoOpenPurchase(String repairNo) {
-        List<PurchaseOrder> open = purchaseOrderRepository
-                .findByRepairNoAndStatusInOrderBySubmittedAtAscIdAsc(repairNo, OPEN_STATUSES);
+        List<PurchaseOrder> open = openPurchases(repairNo);
         if (open.isEmpty()) {
             return;
         }

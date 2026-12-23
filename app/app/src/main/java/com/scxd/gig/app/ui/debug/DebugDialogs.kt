@@ -85,7 +85,7 @@ fun DebugFeedbackDialog(
 }
 
 /** 每一条已新增的尺寸都须完整，避免提交时默默丢掉半填的检验数据。 */
-internal data class DefectDraft(
+data class DefectDraft(
     val dimensionName: String = "",
     val standard: String = "",
     val measured: String = ""
@@ -93,18 +93,40 @@ internal data class DefectDraft(
     val complete: Boolean get() = dimensionName.isNotBlank() && standard.isNotBlank() && measured.isNotBlank()
 }
 
-/** 检验判定。不合格必须给出至少一条三字段齐全的尺寸明细。 */
+internal fun canSubmitInspection(result: String, defects: List<DefectDraft>): Boolean = when (result) {
+    "QUALIFIED" -> true
+    "UNQUALIFIED" -> defects.isNotEmpty() && defects.all { it.complete }
+    else -> false
+}
+
+/** 本轮检验草稿随详情页保留，拍照和刷新时不清空已填的尺寸。 */
+data class InspectionDraft(
+    val result: String = "",
+    val defects: List<DefectDraft> = listOf(DefectDraft()),
+    val remark: String = ""
+) {
+    internal fun canCaptureEvidence(actions: DebugActions) =
+        result == "UNQUALIFIED" && actions.inspect && actions.evidencePhoto
+
+    /** 每个输入框只更新所在行，其他行的未提交内容原样保留。 */
+    fun updateRow(index: Int, row: DefectDraft) =
+        copy(defects = defects.toMutableList().also { it[index] = row })
+}
+
+/** 检验判定。不合格必须给出至少一条三字段齐全的尺寸明细，佐证照片选填。 */
 @Composable
-fun DebugInspectDialog(
+internal fun DebugInspectDialog(
+    form: InspectionDraft,
+    actions: DebugActions,
+    onChange: (InspectionDraft) -> Unit,
+    onCapture: () -> Unit,
     onConfirm: (String, List<DebugDefectRequest>, String?) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var result by remember { mutableStateOf("QUALIFIED") }
-    var defects by remember { mutableStateOf(listOf(DefectDraft())) }
-    var remark by remember { mutableStateOf("") }
+    val (result, defects, remark) = form
 
     val unqualified = result == "UNQUALIFIED"
-    val defectsValid = !unqualified || (defects.isNotEmpty() && defects.all { it.complete })
+    val canSubmit = canSubmitInspection(result, defects)
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -115,9 +137,13 @@ fun DebugInspectDialog(
                     .heightIn(max = 440.dp)
                     .verticalScroll(rememberScrollState())
             ) {
-                OrderOption("合格", "完成本轮检验并结单", !unqualified, true) { result = "QUALIFIED" }
+                OrderOption("合格", "完成本轮检验并结单", result == "QUALIFIED", true) {
+                    onChange(form.copy(result = "QUALIFIED"))
+                }
                 Spacer(Modifier.height(8.dp))
-                OrderOption("不合格", "登记不合格尺寸，退回返工", unqualified, true) { result = "UNQUALIFIED" }
+                OrderOption("不合格", "登记不合格尺寸，退回返工", unqualified, true) {
+                    onChange(form.copy(result = "UNQUALIFIED"))
+                }
 
                 if (unqualified) {
                     Spacer(Modifier.height(8.dp))
@@ -132,9 +158,7 @@ fun DebugInspectDialog(
                         FormTextField(
                             value = draft.dimensionName,
                             onValueChange = { value ->
-                                defects = defects.toMutableList().also {
-                                    it[index] = draft.copy(dimensionName = value)
-                                }
+                                onChange(form.updateRow(index, draft.copy(dimensionName = value)))
                             },
                             label = "尺寸名称",
                             required = true,
@@ -144,9 +168,7 @@ fun DebugInspectDialog(
                         FormTextField(
                             value = draft.standard,
                             onValueChange = { value ->
-                                defects = defects.toMutableList().also {
-                                    it[index] = draft.copy(standard = value)
-                                }
+                                onChange(form.updateRow(index, draft.copy(standard = value)))
                             },
                             label = "标准值",
                             required = true,
@@ -156,9 +178,7 @@ fun DebugInspectDialog(
                         FormTextField(
                             value = draft.measured,
                             onValueChange = { value ->
-                                defects = defects.toMutableList().also {
-                                    it[index] = draft.copy(measured = value)
-                                }
+                                onChange(form.updateRow(index, draft.copy(measured = value)))
                             },
                             label = "实测值",
                             required = true,
@@ -166,20 +186,25 @@ fun DebugInspectDialog(
                         )
                         if (defects.size > 1) {
                             TextButton(onClick = {
-                                defects = defects.filterIndexed { i, _ -> i != index }
+                                onChange(form.copy(defects = defects.filterIndexed { i, _ -> i != index }))
                             }) { Text("删除这一条") }
                         }
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     }
-                    TextButton(onClick = { defects = defects + DefectDraft() }) {
+                    TextButton(onClick = { onChange(form.copy(defects = defects + DefectDraft())) }) {
                         Text("新增一条明细")
+                    }
+                    if (form.canCaptureEvidence(actions)) {
+                        TextButton(onClick = onCapture) { Text("拍检验佐证（选填，最多一张）") }
+                    } else if (actions.evidenceUploaded) {
+                        Text("本轮检验佐证已上传", style = MaterialTheme.typography.bodySmall)
                     }
                 }
 
                 Spacer(Modifier.height(8.dp))
                 FormTextField(
                     value = remark,
-                    onValueChange = { remark = it },
+                    onValueChange = { onChange(form.copy(remark = it)) },
                     label = "判定说明",
                     singleLine = false,
                     minLines = 2,
@@ -203,8 +228,12 @@ fun DebugInspectDialog(
                     }
                     onConfirm(result, rows, remark.trim().takeIf { it.isNotEmpty() })
                 },
-                enabled = defectsValid
-            ) { Text(if (unqualified) "退回返工" else "确认合格") }
+                enabled = canSubmit
+            ) { Text(when (result) {
+                "QUALIFIED" -> "确认合格"
+                "UNQUALIFIED" -> "退回返工"
+                else -> "提交判定"
+            }) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
     )

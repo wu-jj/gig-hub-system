@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -79,18 +78,17 @@ fun DebugCreateScreen(
                         modifier = Modifier.weight(1f)
                     ) { Text("查看单据") }
                 } else {
+                    OutlinedButton(
+                        onClick = { viewModel.submit(dispatch = false) },
+                        enabled = !state.requiredReady && state.canSubmit,
+                        modifier = Modifier.weight(1f)
+                    ) { Text(if (state.submitting && !state.requiredReady) "保存中…" else "保存待准备") }
                     Button(
-                        onClick = viewModel::submit,
-                        enabled = state.canSubmit,
-                        modifier = Modifier.fillMaxWidth()
+                        onClick = { viewModel.submit(dispatch = true) },
+                        enabled = state.requiredReady && state.canSubmit,
+                        modifier = Modifier.weight(1.25f)
                     ) {
-                        Text(
-                            when {
-                                state.submitting -> "提交中…"
-                                state.allReady -> "确认准备并派发"
-                                else -> "保存待准备"
-                            }
-                        )
+                        Text(if (state.submitting && state.requiredReady) "派发中…" else "确认准备并派发")
                     }
                 }
             }
@@ -153,25 +151,23 @@ fun DebugCreateScreen(
                     }
 
                     SectionCard(title = "准备工作", trailing = {
-                        StatusChip("${state.readyItems.size}/${DebugPreparationItem.entries.size} 已确认",
-                            if (state.allReady) Tone.SUCCESS else Tone.WARNING)
+                        StatusChip(state.readyItems.confirmationProgress(),
+                            if (state.requiredReady) Tone.SUCCESS else Tone.WARNING)
                     }) {
-                        Text("逐项确认，全部齐备后可派单。未齐备请说明缺项并保存待准备。",
+                        Text("前四项必选，其他物品选填。缺少必选项时，请填写说明并保存待准备。",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         PreparationChecks(state.readyItems, editable, viewModel::onPreparationChange)
-                        if (!state.allReady) {
-                            Spacer(Modifier.height(8.dp))
-                            FormTextField(
-                                value = state.preparationDescription,
-                                onValueChange = viewModel::onPreparationDescriptionChange,
-                                label = "缺项说明",
-                                required = true,
-                                singleLine = false,
-                                minLines = 2,
-                                maxLength = 1000,
-                                enabled = !state.submitting && state.createdOrderNo == null
-                            )
-                        }
+                        Spacer(Modifier.height(8.dp))
+                        FormTextField(
+                            value = state.preparationDescription,
+                            onValueChange = viewModel::onPreparationDescriptionChange,
+                            label = if (state.requiredReady) "准备说明（选填）" else "准备说明（缺项必填）",
+                            required = !state.requiredReady,
+                            singleLine = false,
+                            minLines = 2,
+                            maxLength = 1000,
+                            enabled = editable
+                        )
                     }
 
                     SectionCard(title = "完成时间与备注") {
@@ -190,7 +186,7 @@ fun DebugCreateScreen(
                             maxLength = 1000
                         )
                     }
-                    if (state.allReady && state.canDispatch) {
+                    if (state.requiredReady && state.canDispatch) {
                         SectionCard(title = "派单方式") {
                             DebugDispatchMode.entries.forEach { mode ->
                                 val random = mode == DebugDispatchMode.RANDOM
@@ -220,7 +216,7 @@ fun DebugCreateScreen(
                                 )
                             }
                         }
-                    } else if (state.allReady) {
+                    } else if (state.requiredReady) {
                         NoticeBanner("当前账号无调试派发权限", Tone.WARNING)
                     }
 

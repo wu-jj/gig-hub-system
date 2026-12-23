@@ -42,8 +42,8 @@ internal fun LazyListScope.statisticsDetails(
         SectionCard("${card.detail} 明细", trailing = { TextButton(close) { Text("收起") } }) {
             Caption("${card.count ?: "—"} 单 · 与汇总同条件" + if (paged) " · 第 $page 页" else "")
             when (card.metric) {
-                "WAIT" -> Caption("已结束待料按单合并重叠区间，未结束段单独核算。")
-                "REPAIR_TIME" -> Caption("仅统计成功且各轮起止完整的工单。")
+                "WAIT" -> Caption("每单合并已结束的待料区间，合计满 1 分钟才计入均值。")
+                "REPAIR_TIME" -> Caption("每单累计已完轮次的有效工时，满 1 分钟计入均值。待验收和返工中的已完轮次也计入，成功单须各轮起止完整。")
                 "ON_TIME" -> Caption("有期望时间且在期望时间内确认成功的工单。")
                 "REWORK" -> if (!debug) Caption("一次修复率按首轮直接成功且无返工、纠错的单数除以成功单数计算。")
             }
@@ -122,7 +122,7 @@ private fun OrderSample(order: StatisticsOrder, workshop: String?, debug: Boolea
             timing.missing?.let { NoticeBanner("未采集完整 · $it", Tone.WARNING) }
             timing.observations?.let { NoticeBanner("数据异常 · $it", Tone.WARNING) }
             val done = order.status == "SUCCESS"
-            Caption("响应 ${timing.sample("响应", timing.responseMinutes)} · 工时 ${timing.sample("维修工时", timing.repairMinutes, done)}")
+            Caption("响应 ${timing.sample("响应", timing.responseMinutes)} · 工时 ${timing.repairSample(done)}")
             Caption("待料 ${timing.sample("待料", timing.waitMinutes)} · 周期 ${timing.sample("修复周期", timing.cycleMinutes, done)}")
             Caption("独立停机 ${timing.sample("停机", timing.downtimeMinutes)}")
         }

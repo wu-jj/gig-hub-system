@@ -1,4 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <style name="Theme.GigHub" parent="android:Theme.Material.Light.NoActionBar" />
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <style name="Theme.GigHub" parent="android:Theme.Material.Light.NoActionBar">
+        <!-- 启动窗口和会话恢复页共用浅灰底，禁止系统对浅色内容自动反色。 -->
+        <item name="android:windowBackground">@color/workshop_background</item>
+        <item name="android:windowSplashScreenBackground" tools:targetApi="31">@color/workshop_background</item>
+        <item name="android:forceDarkAllowed" tools:targetApi="29">false</item>
+        <item name="android:statusBarColor">@color/workshop_navy</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:navigationBarColor">@android:color/white</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="27">true</item>
+    </style>
 </resources>

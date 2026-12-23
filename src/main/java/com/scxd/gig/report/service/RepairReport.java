@@ -45,9 +45,11 @@ record RepairReport(ReportRepository repository, Map<Long, String> shops) {
         table.count("OVERDUE", "逾期未完", active.stream().filter(s -> s.o.getExpectedAt() != null
                 && s.o.getExpectedAt().isBefore(asOf)).toList(), "查询时已超过期望修复时间的在办单");
         table.mean("RESPONSE_AVG", "平均响应", valid, s -> s.times.response(), "首轮接单至首次到岗，起止成对且未倒置，含在办单");
-        table.mean("WORK_AVG", "平均维修工时", success, s -> s.times.work(), "仅成功且各轮起止完整，逐轮取整分钟再求和，包含待料");
+        table.mean("WORK_AVG", "平均维修工时", valid, Sample::workSample,
+                "有效单按已完轮逐轮取整分钟后求和，合计大于零才计入。含待料及在办单已完轮，不含当前未完轮");
         table.mean("CYCLE_AVG", "平均修复周期", success, s -> s.times.cycle(), "报修派工至最终确认成功，仅统计有效起止时间");
-        table.mean("WAIT_AVG", "平均已结束待料", valid, s -> s.times.waitMinutes(), "有已结束待料记录的工单，按单合并重叠时间段，未结束段不计");
+        table.mean("WAIT_AVG", "平均已结束待料", valid, Sample::waitSample,
+                "按单合并已结束待料区间，合计大于零分钟才计入，未结束段不计");
         totalMinutes(table, "WORK_ONGOING", "当前轮已历时", active, s -> s.times.ongoing(), "在办单当前轮到岗至查询时的暂估合计，不计入已完平均");
         totalMinutes(table, "WAIT_OPEN", "未结束待料暂估", active, s -> s.times.openWait(), "按单合并至查询时刻的待料区间，扣除已结束段的重叠部分");
         List<Sample> down = valid.stream().filter(s -> !s.times.downtime().isEmpty()).toList();
@@ -122,7 +124,7 @@ record RepairReport(ReportRepository repository, Map<Long, String> shops) {
     private static String performance(List<Sample> rows) {
         List<Sample> completed = rows.stream().filter(Sample::success).toList();
         return "平均响应 " + minutes(ReportTable.average(rows, s -> s.times.response()))
-                + "，成功单平均工时 " + minutes(ReportTable.average(completed, s -> s.times.work()))
+                + "，平均已完工时 " + minutes(ReportTable.average(rows, Sample::workSample))
                 + "，返工 " + rows.stream().filter(Sample::reworked).count() + " 单，一次修复 "
                 + completed.stream().filter(Sample::firstFix).count() + " 单";
     }
@@ -170,6 +172,10 @@ record RepairReport(ReportRepository repository, Map<Long, String> shops) {
 
     record Sample(RepairOrder o, String shop, String employee, List<RepairRound> rounds, List<RepairWaitRecord> waits,
                   List<RepairAssignment> assignments, RepairTimes times) {
+        // 只在取平均样本时排除零分钟，详情和全量导出仍保留真实计时。
+        private static Long positive(Long minutes) { return minutes != null && minutes > 0 ? minutes : null; }
+        Long workSample() { return positive(times.work()); }
+        Long waitSample() { return positive(times.waitMinutes()); }
         boolean success() { return o.getStatus() == SUCCESS; }
         boolean reworked() { return o.getReworkCount() > 0; }
         boolean firstFix() { return success() && o.getCurrentRoundNo() == 1 && !reworked() && o.getCorrectionCount() == 0; }

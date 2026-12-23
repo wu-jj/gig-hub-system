@@ -38,13 +38,10 @@ public interface AttachmentRepository extends JpaRepository<Attachment, Long> {
                                                                               String bizNo,
                                                                               Integer roundNo);
 
-    /**
-     * 按阶段与派发批次查询，用于校验「本批次凭证是否齐全」。
-     */
-    List<Attachment> findByBizTypeAndBizNoAndStageAndDispatchNoOrderByUploadedAtAscIdAsc(AttachmentBizType bizType,
-                                                                                         String bizNo,
-                                                                                         AttachmentStage stage,
-                                                                                         Integer dispatchNo);
+    /** 送检持有主单锁后用当前读，包含等待期间已完成上传的本轮照片。 */
+    @Lock(LockModeType.PESSIMISTIC_READ)
+    List<Attachment> findForSubmissionByBizTypeAndBizNoAndRoundNo(
+            AttachmentBizType bizType, String bizNo, Integer roundNo);
 
     /**
      * 按阶段与调试轮次查询，用于校验「本轮凭证是否齐全」，旧轮照片不能顶替本轮新照。

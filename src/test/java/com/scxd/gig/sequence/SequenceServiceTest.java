@@ -10,6 +10,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.data.redis.core.script.RedisScript;
 
+import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
@@ -101,22 +102,78 @@ class SequenceServiceTest {
     }
 
     @Test
-    @DisplayName("调试维修共用每日工单号，采购按日独立编号，旧键过期规则不变")
-    void dailySequencesUnchanged() {
+    @DisplayName("调试和维修按日共用持久序列，两次分配均先锁同一行，正常时只核对一次历史")
+    void dailyOrderSequence() {
+        String date = TimeUtil.todayText();
+        String name = "ORDER:" + date;
+        BizSequence row = prepareOrder(date, 0, 0);
+        when(reserve(name, 0, "reserve")).thenReturn("1");
+        when(reserve(name, 1, "check")).thenReturn("2");
+        assertThat(service.nextOrderNo()).isEqualTo("WO-" + date + "-001");
+        assertThat(service.nextOrderNo()).isEqualTo("WO-" + date + "-002");
+        assertThat(row.getCurrentValue()).isEqualTo(2L);
+        var calls = inOrder(repository);
+        calls.verify(repository).ensureRow(name);
+        calls.verify(repository).findForUpdate(name);
+        calls.verify(repository).maximumOrderNumber("WO-" + date + "-%");
+        calls.verify(repository).ensureRow(name);
+        calls.verify(repository).findForUpdate(name);
+        calls.verifyNoMoreInteractions();
+    }
+
+    @Test
+    @DisplayName("历史重号当天从两条线的最大号续发，Redis 清空后仍高于已发号码，超过三位不截断")
+    void historicalOrdersAndLostRedis() {
+        String date = TimeUtil.todayText();
+        String name = "ORDER:" + date;
+        BizSequence row = prepareOrder(date, 3, 9);
+        when(reserve(name, 9, "reserve")).thenReturn("10");
+        assertThat(service.nextOrderNo()).isEqualTo("WO-" + date + "-010");
+        when(reserve(name, 10, "check")).thenReturn("missing");
+        when(repository.maximumOrderNumber("WO-" + date + "-%")).thenReturn(BigDecimal.valueOf(999));
+        when(reserve(name, 999, "reserve")).thenReturn("1000");
+        assertThat(service.nextOrderNo()).isEqualTo("WO-" + date + "-1000");
+        assertThat(row.getCurrentValue()).isEqualTo(1000L);
+    }
+
+    @Test
+    @DisplayName("两个实例交替发号，旧 Redis 计数领先、断连和恢复均以最后一次持久值为下限")
+    void sharedOrderSequenceDuringOutage() {
+        String date = TimeUtil.todayText();
+        String name = "ORDER:" + date;
+        BizSequence row = prepareOrder(date, 1, 3);
+        SequenceService another = new SequenceService(redis, new DatabaseSequenceService(repository, entityManager, redis));
+        when(reserve(name, 3, "reserve")).thenReturn("9");
+        when(reserve(name, 9, "reserve")).thenThrow(new IllegalStateException("连接失败"));
+        when(reserve(name, 10, "check")).thenReturn("missing");
+        when(reserve(name, 10, "reserve")).thenReturn("11");
+        assertThat(service.nextOrderNo()).isEqualTo("WO-" + date + "-009");
+        assertThat(another.nextOrderNo()).isEqualTo("WO-" + date + "-010");
+        assertThat(service.nextOrderNo()).isEqualTo("WO-" + date + "-011");
+        assertThat(row.getCurrentValue()).isEqualTo(11L);
+    }
+
+    @Test
+    @DisplayName("采购按日独立编号，旧键过期规则不变")
+    void purchaseSequenceUnchanged() {
         @SuppressWarnings("unchecked")
         ValueOperations<String, String> values = mock(ValueOperations.class);
         when(redis.opsForValue()).thenReturn(values);
         String date = TimeUtil.todayText();
-        String order = "gig:seq:ORDER:" + date;
         String purchase = "gig:seq:PURCHASE:" + date;
-        when(values.increment(order)).thenReturn(1L, 2L);
         when(values.increment(purchase)).thenReturn(1L);
-        assertThat(service.nextOrderNo()).isEqualTo("WO-" + date + "-001");
-        assertThat(service.nextOrderNo()).isEqualTo("WO-" + date + "-002");
         assertThat(service.nextPurchaseNo()).isEqualTo("PR-" + date + "-001");
-        verify(redis).expire(order, Duration.ofDays(2));
         verify(redis).expire(purchase, Duration.ofDays(2));
         verifyNoInteractions(repository, entityManager);
+    }
+
+    private BizSequence prepareOrder(String day, long currentValue, long historicalValue) {
+        BizSequence row = new BizSequence();
+        row.setSeqName("ORDER:" + day);
+        row.setCurrentValue(currentValue);
+        when(repository.findForUpdate(row.getSeqName())).thenReturn(Optional.of(row));
+        when(repository.maximumOrderNumber("WO-" + day + "-%")).thenReturn(BigDecimal.valueOf(historicalValue));
+        return row;
     }
 
     private BizSequence prepare(GlobalSequence type, long currentValue, long historicalValue) {
@@ -131,6 +188,7 @@ class SequenceServiceTest {
 
     private String reserve(String name, long floor, String mode) {
         return redis.execute(ArgumentMatchers.<RedisScript<String>>any(),
-                eq(List.of("gig:seq:" + name)), eq(Long.toString(floor)), eq(mode));
+                eq(List.of("gig:seq:" + name)), eq(Long.toString(floor)), eq(mode),
+                eq(name.startsWith("ORDER:") ? "172800" : "0"));
     }
 }

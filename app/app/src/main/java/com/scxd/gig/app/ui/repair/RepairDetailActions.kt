@@ -10,9 +10,8 @@ import com.scxd.gig.app.data.model.UserVo
 internal enum class RepairAction(val label: String) {
     ACCEPT("确认接单"),
     ACCEPT_HELPER("确认协作"),
-    START("开始维修"),
     DECLINE("已收到，无法承接"),
-    REQUEST_CONFIRM("维修完成"),
+    REQUEST_CONFIRM("通知主任到场确认"),
     ASSIST("申请协助"),
     HANDOVER("发起交接"),
     TAKE_OVER("介入接管"),
@@ -39,13 +38,14 @@ internal data class RepairActions(
     val resumePurchase: Boolean = false,
     val applyPurchase: Boolean = false,
     val faultPhoto: Boolean = false,
+    val missingPhotoAssignment: Boolean = false,
     val arrivalPhoto: Boolean = false,
     val completionPhoto: Boolean = false,
     val confirmPhoto: Boolean = false,
     val originals: List<AttachmentDto> = emptyList()
 ) {
     fun isDirect(action: RepairAction): Boolean = when (action) {
-        RepairAction.DECLINE, RepairAction.START, RepairAction.ASSIST,
+        RepairAction.DECLINE, RepairAction.ASSIST,
         RepairAction.HANDOVER, RepairAction.ACCEPT_HELPER -> true
         RepairAction.END_HELPER -> ownCollaboration
         else -> false
@@ -65,6 +65,10 @@ internal fun RepairOrderDetailDto.issuesFor(action: RepairAction) = when (action
 internal val RepairOrderDetailDto.approvals
     get() = exceptions.filter { it.exceptionType == "HELPER_APPROVAL" && it.status == "OPEN" && it.canApprove }
 
+/** 当前批次必须已生效，旧接口缺少序号时不可拿数据库主键代替。 */
+internal val RepairOrderDetailDto.workerPhotoBatch: Int?
+    get() = currentMain?.takeIf { it.status == "ACTIVE" }?.assignmentNo?.takeIf { it > 0 }
+
 /**
  * 只呈现详情接口授予当前人的动作。照片凭证必须属于当前轮，代登记开工不等于上传过到岗照。
  * 采购和附件仍按各自的权限、主修人和当前阶段控制。
@@ -76,28 +80,43 @@ internal fun repairActions(detail: RepairOrderDetailDto, user: UserVo?): RepairA
     val isAssignee = order.assigneeId == me
     val missing = missingRepairPhotos(detail.attachments, roundNo)
     val hasOpenWait = detail.waitRecords.any { it.open }
-    val canUpload = user.hasPermission(Perm.ATTACHMENT_UPLOAD)
-    val current = isAssignee && roundNo != null
+    // 跨车间的升级经办人仍可按授权验收，但现场照片仅由本车间有上传权的人员提交。
+    val canUpload = user.hasPermission(Perm.ATTACHMENT_UPLOAD) && !user.hasRole(Roles.ADMIN) &&
+        user.workshopId != null && user.workshopId == order.workshopId
+    val current = isAssignee && roundNo != null && user.hasRole(Roles.REPAIRER)
     val active = order.status !in setOf("SUCCESS", "VOIDED")
     val repairing = order.status == "REPAIRING"
+    // 沿用服务端对主修批次的开工授权，拍照或本地入队都不单独提交 START。
+    val canStart = (order.status == "ACCEPTED" || order.status == "REWORKING") &&
+        "START" in detail.availableActions
+    val workerPhoto = canUpload && current && (canStart || repairing)
+    // 同轮交接后，新主修仍需拍到岗照开工。已确认的照片只能从补拍入口追加。
+    val needsArrival = workerPhoto && (canStart || "到岗照" in missing)
+    val needsCompletion = workerPhoto && repairing && missing == listOf("完工照") && !hasOpenWait
+    val batch = detail.workerPhotoBatch
+    // 旧版原照没有批次号，只能在同人同轮只有一条主修记录时补拍。
+    val singleMain = detail.assignments.count {
+        it.participantRole == "MAIN" && it.employeeId == me && it.roundNo == roundNo
+    } == 1
     val actions = RepairAction.entries.filter { action ->
         action.name in detail.availableActions && when {
-            action == RepairAction.REQUEST_CONFIRM -> current && missing.isEmpty() && !hasOpenWait
+            action == RepairAction.REQUEST_CONFIRM -> repairing && current && missing.isEmpty() && !hasOpenWait
+            action == RepairAction.CONFIRM -> order.status == "WAIT_CONFIRM" && roundNo != null
             action.requiresIssue -> detail.issuesFor(action).isNotEmpty()
             action == RepairAction.END_HELPER -> detail.helpers.isNotEmpty()
             else -> true
         }
     }
-    val canReport = canUpload && active && user.hasPermission(Perm.REPAIR_CREATE) &&
-        user.hasRole(Roles.WORKSHOP_DIRECTOR) && order.workshopId == user.workshopId
+    val canReport = canUpload && active && user.hasPermission(Perm.REPAIR_CREATE) && user.hasRole(Roles.WORKSHOP_DIRECTOR)
     val canConfirm = canUpload && RepairAction.CONFIRM in actions
     // 原照的上传人、工单轮次及当前阶段权限须同时匹配，协作只读不显示补拍入口。
     val originals = detail.attachments.filter { photo ->
         active && canUpload && photo.uploaderId == me && photo.roundNo == roundNo && when (photo.stage) {
             STAGE_FAULT -> canReport
             STAGE_CONFIRM -> canConfirm
-            STAGE_ARRIVAL -> current && repairing
-            STAGE_COMPLETION -> current && repairing && !hasOpenWait && "到岗照" !in missing
+            STAGE_ARRIVAL, STAGE_COMPLETION -> current && repairing && batch != null &&
+                (photo.dispatchNo == batch || photo.dispatchNo == null && singleMain) &&
+                (photo.stage == STAGE_ARRIVAL || !hasOpenWait && "到岗照" !in missing)
             else -> false
         }
     }
@@ -108,8 +127,11 @@ internal fun repairActions(detail: RepairOrderDetailDto, user: UserVo?): RepairA
         applyPurchase = user.hasPermission(Perm.PURCHASE_APPLY) && current &&
             (repairing || order.status == "PURCHASING") && missing == listOf("完工照"),
         faultPhoto = canReport,
-        arrivalPhoto = canUpload && current && repairing,
-        completionPhoto = canUpload && current && repairing && "到岗照" !in missing && !hasOpenWait,
+        // 旧服务可能同时缺少车间和派工序号，仍提示本人刷新，不能提交无批次照片。
+        missingPhotoAssignment = batch == null && current && user.hasPermission(Perm.ATTACHMENT_UPLOAD) &&
+            (canStart || (repairing && missing.isNotEmpty() && !hasOpenWait)),
+        arrivalPhoto = needsArrival && batch != null,
+        completionPhoto = needsCompletion && batch != null,
         confirmPhoto = canConfirm,
         originals = originals
     )
@@ -118,11 +140,11 @@ internal fun repairActions(detail: RepairOrderDetailDto, user: UserVo?): RepairA
 /** 固定操作区只挑选已授权的主要动作，未选中的动作继续在单内办理。 */
 internal val RepairActions.primary: RepairAction?
     get() = actions.firstOrNull {
-        it in setOf(RepairAction.ACCEPT, RepairAction.ACCEPT_HELPER, RepairAction.START,
+        it in setOf(RepairAction.ACCEPT, RepairAction.ACCEPT_HELPER,
             RepairAction.REQUEST_CONFIRM, RepairAction.CONFIRM)
     }
 
-/** 到岗和完工由本轮照片确定；手动开工或代登记不代表已经拍到岗照。 */
+/** 到岗和完工由本轮照片确定；旧版手动开工或代登记不代表已经拍到岗照。 */
 internal fun RepairOrderDetailDto.repairStep(): Int {
     val ticket = order ?: return -1
     return when (ticket.status) {

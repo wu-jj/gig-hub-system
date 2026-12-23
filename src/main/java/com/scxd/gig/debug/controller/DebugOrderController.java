@@ -47,7 +47,8 @@ public class DebugOrderController {
 
     private final DebugOrderService debugOrderService;
 
-    @Operation(summary = "保存待准备", description = "生成调试单号并固化任务内容，进入本车间主任准备待办，尚不通知调试员")
+    @Operation(summary = "保存待准备", description = "生成新调试单并进入本车间主任准备待办，尚不通知调试员。"
+            + "同时提供原单号和业务版本时，从本车间已作废调试单关联重建，每张原单仅限一次")
     @PostMapping("/order/create")
     public Response<DebugActionResult> create(@Valid @RequestBody DebugOrderCreateCommand command) {
         return Response.success(debugOrderService.create(command));

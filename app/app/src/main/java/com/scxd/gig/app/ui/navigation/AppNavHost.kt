@@ -1,6 +1,8 @@
 package com.scxd.gig.app.ui.navigation
 
+import android.widget.Toast
 import androidx.compose.foundation.layout.Box
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -56,6 +58,8 @@ import com.scxd.gig.app.ui.login.LoginScreen
 import com.scxd.gig.app.ui.login.LoginViewModel
 import com.scxd.gig.app.ui.message.ForegroundInbox
 import com.scxd.gig.app.ui.message.InboxBanner
+import com.scxd.gig.app.ui.message.messageOpenHint
+import com.scxd.gig.app.ui.message.readTarget
 import com.scxd.gig.app.ui.message.MessageListScreen
 import com.scxd.gig.app.ui.message.MessageListViewModel
 import com.scxd.gig.app.ui.message.rememberForegroundInbox
@@ -84,6 +88,7 @@ import com.scxd.gig.app.ui.todo.DirectorTasksViewModel
 import com.scxd.gig.app.ui.todo.TodoListScreen
 import com.scxd.gig.app.ui.todo.TodoListViewModel
 import com.scxd.gig.app.work.PhotoSyncWorker
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
@@ -127,6 +132,12 @@ private fun WorkshopDestinations(
     inbox: ForegroundInbox
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    fun openMessage(bizType: String?, bizNo: String?) {
+        val hint = messageOpenHint(container.sessionStore.user, bizType, bizNo)
+        if (hint == null) navController.openBiz(bizType, bizNo)
+        else Toast.makeText(context, hint, Toast.LENGTH_SHORT).show()
+    }
     NavHost(navController = navController, startDestination = startDestination) {
 
         composable(Routes.LOGIN) {
@@ -239,7 +250,7 @@ private fun WorkshopDestinations(
                 onPendingPhotos = { navController.navigate(Routes.PENDING_PHOTOS) },
                 viewModel = viewModel,
                 onBack = { navController.popBackStack() },
-                onOpen = { bizType, bizNo -> navController.openBiz(bizType, bizNo) },
+                onOpen = ::openMessage,
                 bottomBar = {
                     DirectorTabs(container, navController, inbox, Routes.MESSAGES)
                     RoleTabs(container, navController, Routes.MESSAGES)
@@ -671,7 +682,22 @@ private fun WorkshopDestinations(
     Box {
         InboxBanner(inbox) { alert ->
             val task = alert.task
+            val message = alert.message
             when {
+                message != null -> {
+                    val session = container.sessionStore.sessionId
+                    message.readTarget(container.sessionStore.user)?.let { number ->
+                        scope.launch {
+                            if (session == null || container.sessionStore.sessionId != session) return@launch
+                            container.notificationRepository.read(listOf(number)).onFailure {
+                                if (container.sessionStore.sessionId == session) {
+                                    Toast.makeText(context, "已读回执失败", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                    }
+                    openMessage(message.bizType, message.bizNo)
+                }
                 task == null -> navController.navigate(Routes.MESSAGES) { launchSingleTop = true }
                 !task.bizNo.isNullOrBlank() -> navController.openBiz(task.bizType, task.bizNo)
                 else -> navController.navigate(Routes.TODOS) { launchSingleTop = true }

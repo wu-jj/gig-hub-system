@@ -1,6 +1,7 @@
 package com.scxd.gig.attachment.service;
 
 import com.scxd.gig.attachment.access.AttachmentAccessService;
+import com.scxd.gig.attachment.access.AttachmentBizHandler;
 import com.scxd.gig.attachment.command.AttachmentUploadCommand;
 import com.scxd.gig.attachment.entity.Attachment;
 import com.scxd.gig.attachment.enums.AttachmentBizType;
@@ -12,14 +13,18 @@ import com.scxd.gig.security.authorization.CurrentOperatorService;
 import com.scxd.gig.security.authorization.OperatorContext;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.mock.web.MockMultipartFile;
 
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -29,14 +34,22 @@ class AttachmentRetryTest {
     private final AttachmentRepository attachments = mock(AttachmentRepository.class);
     private final AttachmentAccessService access = mock(AttachmentAccessService.class);
     private final CurrentOperatorService users = mock(CurrentOperatorService.class);
-    private final AttachmentService service = new AttachmentService(attachments, null, null, users, access, null, null);
+    private final AttachmentBizHandler handler = mock(AttachmentBizHandler.class);
+    private final ObjectProvider<AttachmentBizHandler> handlers = new ObjectProvider<>() {
+        @Override
+        public Stream<AttachmentBizHandler> orderedStream() {
+            return Stream.of(handler);
+        }
+    };
+    private final AttachmentService service = new AttachmentService(attachments, null, null, users, access, null, handlers);
     private final MockMultipartFile photo = new MockMultipartFile("file", "repair.jpg", "image/jpeg", new byte[]{1});
+
+    private final Attachment saved = Attachment.confirmed("AT-000001", AttachmentBizType.REPAIR, "WO-1", 2,
+            null, null, AttachmentStage.COMPLETION, null, "proof", "image/jpeg", 1L,
+            null, null, null, "record-1", "OP-000001", worker(1L));
 
     @BeforeEach
     void prepare() {
-        Attachment saved = Attachment.confirmed("AT-000001", AttachmentBizType.REPAIR, "WO-1", 2,
-                null, null, AttachmentStage.COMPLETION, null, "proof", "image/jpeg", 1L,
-                null, null, null, "record-1", "OP-000001", worker(1L));
         when(attachments.findByBizTypeAndClientRecordId(AttachmentBizType.REPAIR, "record-1"))
                 .thenReturn(Optional.of(saved));
         when(users.current()).thenReturn(worker(1L));
@@ -46,6 +59,18 @@ class AttachmentRetryTest {
     void 本人同轮重复提交仍需校验读取权限() {
         assertEquals("AT-000001", service.upload(command("WO-1", 2, "COMPLETION"), photo).attachmentNo());
         verify(access).requireReadable(worker(1L), AttachmentBizType.REPAIR, "WO-1");
+    }
+
+    @Test
+    void 等待工单锁时已由并发请求确认则直接回放不重复写附件() {
+        var command = command("WO-1", 2, "COMPLETION");
+        when(attachments.findByBizTypeAndClientRecordId(AttachmentBizType.REPAIR, "record-1"))
+                .thenReturn(Optional.empty()).thenReturn(Optional.of(saved));
+        when(handler.supports(AttachmentBizType.REPAIR, AttachmentStage.COMPLETION)).thenReturn(true);
+        assertEquals("AT-000001", service.upload(command, photo).attachmentNo());
+        verify(handler).validate(command, worker(1L));
+        verify(access).requireReadable(worker(1L), AttachmentBizType.REPAIR, "WO-1");
+        verify(attachments, never()).saveAndFlush(any(Attachment.class));
     }
 
     @Test

@@ -4,12 +4,17 @@ import com.scxd.gig.debug.command.query.DebugQueryCommand;
 import com.scxd.gig.debug.entity.DebugOrder;
 import com.scxd.gig.debug.enums.DebugOrderStatus;
 import com.scxd.gig.debug.enums.PreparationStatus;
+import com.scxd.gig.util.SpecificationUtil;
+import jakarta.persistence.LockModeType;
 import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Root;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDate;
@@ -25,6 +30,14 @@ import java.util.Optional;
 public interface DebugOrderRepository extends JpaRepository<DebugOrder, Long>, JpaSpecificationExecutor<DebugOrder> {
 
     Optional<DebugOrder> findByOrderNo(String orderNo);
+
+    /** 附件预检只查车间，避免主单加锁前将旧的派次、人员和状态放入持久化上下文。 */
+    @Query("select o.workshopId from DebugOrder o where o.orderNo = :orderNo")
+    Optional<Long> findWorkshopIdByOrderNo(@Param("orderNo") String orderNo);
+
+    /** 关联重建、执行照上传和送检均先锁定本车间的主单，再校验当前业务状态。 */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    Optional<DebugOrder> findByOrderNoAndWorkshopId(String orderNo, Long workshopId);
 
     List<DebugOrder> findByOrderNoIn(Collection<String> orderNos);
 
@@ -71,12 +84,8 @@ public interface DebugOrderRepository extends JpaRepository<DebugOrder, Long>, J
                 if (null != command.assigneeId()) {
                     predicates.add(builder.equal(root.get("currentAssigneeId"), command.assigneeId()));
                 }
-                if (StringUtils.hasText(command.keyword())) {
-                    String keyword = "%" + command.keyword().trim() + "%";
-                    predicates.add(builder.or(
-                            builder.like(root.get("orderNo"), keyword),
-                            builder.like(root.get("machineCode"), keyword)));
-                }
+                SpecificationUtil.addKeywordPredicate(predicates, builder, root, command.keyword(),
+                        "orderNo", "machineCode", "machineName", "productModel", "processName");
                 addDateRange(predicates, builder, root, "firstDispatchedAt",
                         command.dispatchedFrom(), command.dispatchedTo());
                 addDateRange(predicates, builder, root, "createdTime",

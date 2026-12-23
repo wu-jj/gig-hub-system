@@ -41,7 +41,7 @@ public class PurchaseItem {
     private String specification;
 
     /**
-     * 数量必须为正数；小数精度与是否只允许整件见需求待确认项 Q-08。
+     * 新申请按正整数录入。保留原有精度，避免改变历史采购版本的小数数量。
      */
     @Column(nullable = false, precision = 12, scale = 3)
     private BigDecimal quantity;

@@ -16,9 +16,11 @@ import jakarta.persistence.criteria.Path;
 import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Subquery;
 import jakarta.persistence.criteria.Root;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.data.jpa.domain.Specification;
 
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mock;
@@ -26,6 +28,57 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class WorkerOrderSpecificationTest {
+
+    @ParameterizedTest
+    @DisplayName("调试关键词可命中单号、机台、型号或工序，仍受车间与调试员限制")
+    @CsvSource({"WO-20261222-010,%WO-20261222-010%", "QA1221 MX-210B,%QA1221 MX-210B%",
+            "QA1221精车,%QA1221精车%", "' M_1% ',%M!_1!%%"})
+    void debugKeywordWithinScope(String keyword, String pattern) {
+        var repository = mock(DebugOrderRepository.class, CALLS_REAL_METHODS);
+        var command = new DebugQueryCommand(null, null, null, null, null, null, null, keyword,
+                null, null, null, null, null, null, null, null);
+        verifyScopedKeyword(repository.toSpecification(3L, 8L, command), "currentAssigneeId", pattern,
+                "orderNo", "machineCode", "machineName", "productModel", "processName");
+    }
+
+    @ParameterizedTest
+    @DisplayName("维修关键词可命中单号、机台、检具编号、对象名称或故障说明，仍受车间与维修员限制")
+    @CsvSource({"QA1221-J01,%QA1221-J01%", "漏油,%漏油%", "J!_1,%J!!!_1%"})
+    void repairKeywordWithinScope(String keyword, String pattern) {
+        var repository = mock(RepairOrderRepository.class, CALLS_REAL_METHODS);
+        var command = new RepairQueryCommand(null, null, null, null, null, null, null, keyword,
+                null, null, null, null);
+        verifyScopedKeyword(repository.toSpecification(3L, 8L, command), "assigneeId", pattern,
+                "repairNo", "machineCode", "objectCode", "objectName", "faultDescription");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T> void verifyScopedKeyword(Specification<T> specification, String assigneeColumn,
+                                                 String pattern, String... columns) {
+        Root<T> root = mock(Root.class);
+        var builder = mock(CriteriaBuilder.class);
+        Path<Object> workshop = mock(Path.class);
+        Path<Object> assignee = mock(Path.class);
+        when(root.get("workshopId")).thenReturn(workshop);
+        when(root.get(assigneeColumn)).thenReturn(assignee);
+        var workshopScope = mock(Predicate.class);
+        var assigneeScope = mock(Predicate.class);
+        when(builder.equal(workshop, 3L)).thenReturn(workshopScope);
+        when(builder.equal(assignee, 8L)).thenReturn(assigneeScope);
+        var matches = new Predicate[columns.length];
+        for (int i = 0; i < columns.length; i++) {
+            Path<String> path = mock(Path.class);
+            when(root.<String>get(columns[i])).thenReturn(path);
+            matches[i] = mock(Predicate.class);
+            when(builder.like(path, pattern, '!')).thenReturn(matches[i]);
+        }
+        var keywordMatch = mock(Predicate.class);
+        when(builder.or(matches)).thenReturn(keywordMatch);
+
+        specification.toPredicate(root, null, builder);
+
+        verify(builder).and(workshopScope, assigneeScope, keywordMatch);
+    }
 
     @Test
     @SuppressWarnings("unchecked")

@@ -26,6 +26,9 @@ public record PurchaseOrderDetailDTO(
         List<AttachmentDTO> attachments,
 
         @Schema(description = "完整事件时间线，按业务生效时间升序")
-        List<AuditDTO> events
+        List<AuditDTO> events,
+
+        @Schema(description = "本版本可执行的管理操作：APPROVE、PROCURE、UPLOAD_ARRIVED、ARRIVE")
+        List<String> managementActions
 ) {
 }

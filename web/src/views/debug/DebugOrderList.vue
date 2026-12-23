@@ -5,22 +5,21 @@
         <div class="list-header">
           <span class="gig-section-title">调试单</span>
           <el-button
-            v-if="auth.has(PERM.DEBUG_CREATE)"
+            v-if="canCreate"
             type="primary"
-            :disabled="!canCreate"
-            @click="openCreate"
+            @click="createVisible = true"
           >
             保存待准备
           </el-button>
         </div>
       </template>
 
-      <el-alert v-if="auth.has(PERM.DEBUG_CREATE) && !canCreate" type="info" :closable="false" style="margin-bottom: 12px">
+      <el-alert v-if="isDirector && !canCreate" type="info" :closable="false" style="margin-bottom: 12px">
         保存待准备仅本车间主任可办理，当前账号未归属车间。
       </el-alert>
 
       <div class="gig-toolbar">
-        <el-select v-model="filters.status" clearable placeholder="状态" style="width: 150px" @change="reload">
+        <el-select v-model="filters.status" clearable placeholder="状态" style="width: 150px" @change="search">
           <el-option
             v-for="item in statusOptions"
             :key="item.value"
@@ -33,7 +32,7 @@
           clearable
           placeholder="准备状态"
           style="width: 150px"
-          @change="reload"
+          @change="search"
         >
           <el-option
             v-for="item in preparationOptions"
@@ -47,7 +46,7 @@
           clearable
           placeholder="单号/机台/产品/工序"
           style="width: 220px"
-          @keyup.enter="reload"
+          @keyup.enter="search"
         />
         <el-date-picker
           v-model="dispatchedRange"
@@ -56,7 +55,7 @@
           start-placeholder="首次派单起"
           end-placeholder="首次派单止"
           style="width: 260px"
-          @change="reload"
+          @change="search"
         />
         <el-date-picker
           v-model="createdRange"
@@ -65,9 +64,9 @@
           start-placeholder="创建起"
           end-placeholder="创建止"
           style="width: 260px"
-          @change="reload"
+          @change="search"
         />
-        <el-button type="primary" @click="reload">查询</el-button>
+        <el-button type="primary" @click="search">查询</el-button>
         <el-button @click="resetFilters">重置</el-button>
       </div>
 
@@ -129,275 +128,44 @@
       </div>
     </el-card>
 
-    <el-dialog v-model="createVisible" title="保存待准备" width="560px">
-      <el-form ref="createFormRef" :model="createForm" :rules="createRules" label-width="110px">
-        <el-form-item label="机台" prop="machineId">
-          <el-select v-model="createForm.machineId" filterable placeholder="本车间启用机台" style="width: 100%">
-            <el-option
-              v-for="item in machineOptions"
-              :key="item.value"
-              :label="item.label"
-              :value="item.value"
-            />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="产品" prop="productId">
-          <el-select
-            v-model="createForm.productId"
-            filterable
-            placeholder="启用产品"
-            style="width: 100%"
-            @change="onProductChange"
-          >
-            <el-option
-              v-for="item in productOptions"
-              :key="item.value"
-              :label="item.label"
-              :value="item.value"
-            />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="工序" prop="processId">
-          <el-select v-model="createForm.processId" filterable placeholder="启用工序" style="width: 100%">
-            <el-option
-              v-for="item in availableProcessOptions"
-              :key="item.value"
-              :label="item.label"
-              :value="item.value"
-            />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="程序说明">
-          <el-input
-            v-model="createForm.programDescription"
-            type="textarea"
-            :rows="2"
-            maxlength="500"
-            show-word-limit
-            placeholder="程序版本、调试要点等，可不填"
-          />
-        </el-form-item>
-        <el-form-item label="准备缺项" prop="preparationItems">
-          <el-select
-            v-model="createForm.preparationItems"
-            multiple
-            filterable
-            allow-create
-            default-first-option
-            placeholder="至少选择一项，可直接输入自定义缺项"
-            style="width: 100%"
-          >
-            <el-option v-for="item in PREPARATION_ITEMS" :key="item" :label="item" :value="item" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="准备说明" prop="preparationDescription">
-          <el-input
-            v-model="createForm.preparationDescription"
-            type="textarea"
-            :rows="3"
-            maxlength="500"
-            show-word-limit
-            placeholder="说明当前准备不足的情况，提交后进入主任准备待办"
-          />
-        </el-form-item>
-        <el-form-item label="期望完成时间">
-          <el-date-picker
-            v-model="createForm.expectedAt"
-            type="datetime"
-            value-format="YYYY-MM-DDTHH:mm:ss"
-            placeholder="可不填"
-            style="width: 100%"
-          />
-        </el-form-item>
-        <el-form-item label="备注">
-          <el-input v-model="createForm.remark" maxlength="500" placeholder="可不填" />
-        </el-form-item>
-      </el-form>
-
-      <template #footer>
-        <el-button @click="createVisible = false">取消</el-button>
-        <el-button type="primary" :loading="saving" @click="submitCreate">保存</el-button>
-      </template>
-    </el-dialog>
+    <DebugOrderCreateDialog v-if="createVisible" v-model="createVisible" @saved="reload" />
   </div>
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
-import { useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { computed, onMounted, ref } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import { PERM } from '@/constants/permissions'
 import {
   DEBUG_STATUS,
-  PREPARATION_ITEMS,
   PREPARATION_STATUS,
   optionsOf
 } from '@/constants/enums'
-import { createDebugOrder, queryDebugOrders } from '@/api/debug'
-import { listMachines } from '@/api/organization'
-import { listProcesses, listProducts } from '@/api/catalog'
-import { emptyPage } from '@/api/http'
-import { newRequestId } from '@/utils/request-id'
+import { queryDebugOrders } from '@/api/debug'
+import { useOrderList } from '@/composables/useOrderList'
 import { debugGroupDate, formatDate, formatDateTime, personName } from '@/utils/format'
 import StatusTag from '@/components/StatusTag.vue'
+import DebugOrderCreateDialog from './DebugOrderCreateDialog.vue'
 
 const auth = useAuthStore()
-const router = useRouter()
 
-const loading = ref(false)
-const saving = ref(false)
-const rows = ref([])
-const total = ref(0)
-const page = ref(1)
-const size = ref(10)
-
-const filters = reactive({ status: '', preparationStatus: '', keyword: '' })
-const dispatchedRange = ref([])
-const createdRange = ref([])
+const createVisible = ref(false)
+const {
+  filters, dispatchedRange, createdRange, page, size, loading, rows, total,
+  reload, search, resetFilters, openOrder
+} = useOrderList(queryDebugOrders, { status: '', preparationStatus: '', keyword: '' })
 
 const statusOptions = optionsOf(DEBUG_STATUS)
 const preparationOptions = optionsOf(PREPARATION_STATUS)
 
-const machines = ref([])
-const products = ref([])
-const processes = ref([])
-
-const createVisible = ref(false)
-const createFormRef = ref()
-const createForm = reactive({
-  machineId: null,
-  productId: null,
-  processId: null,
-  programDescription: '',
-  preparationItems: [],
-  preparationDescription: '',
-  expectedAt: '',
-  remark: ''
-})
-
-const createRules = {
-  machineId: [{ required: true, message: '请选择机台', trigger: 'change' }],
-  productId: [{ required: true, message: '请选择产品', trigger: 'change' }],
-  processId: [{ required: true, message: '请选择工序', trigger: 'change' }],
-  preparationItems: [{ type: 'array', required: true, message: '请至少选择一项缺项', trigger: 'change' }],
-  preparationDescription: [{ required: true, message: '请填写准备说明', trigger: 'blur' }]
-}
-
-const canCreate = computed(() => auth.workshopId !== null && auth.workshopId !== undefined)
-
-const machineOptions = computed(() =>
-  machines.value.map((item) => ({
-    value: item.id,
-    label: `${item.code}${item.name ? ` ${item.name}` : ''}`
-  }))
-)
-
-const productOptions = computed(() =>
-  products.value.map((item) => ({ value: item.id, label: `${item.code} ${item.model}` }))
-)
-
-// 产品配置了可用工序时只展示这些工序，未配置时展示全部启用工序。
-const availableProcessOptions = computed(() => {
-  const product = products.value.find((item) => item.id === createForm.productId)
-  const allowed = product?.processIds ?? []
-  const list = allowed.length ? processes.value.filter((item) => allowed.includes(item.id)) : processes.value
-  return list.map((item) => ({ value: item.id, label: `${item.code} ${item.name}` }))
-})
-
-function onProductChange() {
-  createForm.processId = null
-}
-
-async function reload() {
-  loading.value = true
-  try {
-    const body = {
-      status: filters.status || undefined,
-      preparationStatus: filters.preparationStatus || undefined,
-      keyword: filters.keyword.trim() || undefined,
-      dispatchedFrom: dispatchedRange.value?.[0] || undefined,
-      dispatchedTo: dispatchedRange.value?.[1] || undefined,
-      createdFrom: createdRange.value?.[0] || undefined,
-      createdTo: createdRange.value?.[1] || undefined
-    }
-    const result = await queryDebugOrders(body, page.value, size.value)
-    const pageData = result ?? emptyPage()
-    rows.value = pageData.content ?? []
-    total.value = pageData.totalElements ?? 0
-  } finally {
-    loading.value = false
-  }
-}
-
-function resetFilters() {
-  filters.status = ''
-  filters.preparationStatus = ''
-  filters.keyword = ''
-  dispatchedRange.value = []
-  createdRange.value = []
-  page.value = 1
-  reload()
-}
+const isDirector = computed(() => auth.has(PERM.DEBUG_CREATE) && auth.roles.includes('车间主任') && !auth.roles.includes('超级管理员'))
+const canCreate = computed(() => isDirector.value && auth.factoryId != null && auth.workshopId != null)
 
 function openDetail(row) {
-  router.push({ name: 'DebugOrderDetail', params: { orderNo: row.orderNo } })
+  openOrder({ name: 'DebugOrderDetail', params: { orderNo: row.orderNo } })
 }
 
-async function loadOptions() {
-  if (auth.has(PERM.MACHINE_QUERY) && canCreate.value) {
-    machines.value = (await listMachines(auth.workshopId, undefined, 'ENABLED').catch(() => [])) ?? []
-  }
-  if (auth.has(PERM.PRODUCT_QUERY)) {
-    products.value = (await listProducts('ENABLED').catch(() => [])) ?? []
-  }
-  if (auth.has(PERM.PROCESS_QUERY)) {
-    processes.value = (await listProcesses('ENABLED').catch(() => [])) ?? []
-  }
-}
-
-function openCreate() {
-  createForm.machineId = null
-  createForm.productId = null
-  createForm.processId = null
-  createForm.programDescription = ''
-  createForm.preparationItems = []
-  createForm.preparationDescription = ''
-  createForm.expectedAt = ''
-  createForm.remark = ''
-  createVisible.value = true
-}
-
-async function submitCreate() {
-  if (!createFormRef.value) return
-  const valid = await createFormRef.value.validate().catch(() => false)
-  if (!valid) return
-
-  saving.value = true
-  try {
-    const result = await createDebugOrder({
-      requestId: newRequestId('DBG'),
-      machineId: createForm.machineId,
-      productId: createForm.productId,
-      processId: createForm.processId,
-      programDescription: createForm.programDescription.trim() || undefined,
-      preparationItems: createForm.preparationItems,
-      preparationDescription: createForm.preparationDescription.trim(),
-      expectedAt: createForm.expectedAt || undefined,
-      remark: createForm.remark.trim() || undefined
-    })
-    ElMessage.success(`已保存待准备：${result?.orderNo ?? ''}`)
-    createVisible.value = false
-    await reload()
-  } finally {
-    saving.value = false
-  }
-}
-
-onMounted(() => {
-  loadOptions()
-  reload()
-})
+onMounted(reload)
 </script>
 
 <style scoped>

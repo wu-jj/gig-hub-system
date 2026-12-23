@@ -3,6 +3,7 @@ package com.scxd.gig.app.ui.repair
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.scxd.gig.app.core.constant.Perm
+import com.scxd.gig.app.core.constant.Roles
 import com.scxd.gig.app.core.session.SessionStore
 import com.scxd.gig.app.core.util.PendingRequestIds
 import com.scxd.gig.app.data.model.FaultTypeDto
@@ -11,6 +12,7 @@ import com.scxd.gig.app.data.model.MachineDto
 import com.scxd.gig.app.data.model.RepairCreateRequest
 import com.scxd.gig.app.data.model.RepairShiftDto
 import com.scxd.gig.app.data.model.UserAccountDto
+import com.scxd.gig.app.data.model.UserVo
 import com.scxd.gig.app.data.repository.CatalogRepository
 import com.scxd.gig.app.data.repository.RepairRepository
 import com.scxd.gig.app.ui.common.Tone
@@ -19,6 +21,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+
+/** 报修时只展示当前工厂、本车间已启用的维修员。提交时由后端复核最新人员状态。 */
+internal fun List<UserAccountDto>.repairCandidates(user: UserVo): List<UserAccountDto> = filter {
+    it.id != null && it.enabled == true && Roles.REPAIRER in it.roles &&
+        user.factoryId != null && it.factoryId == user.factoryId &&
+        user.workshopId != null && it.workshopId == user.workshopId
+}
 
 /**
  * 报修派工。
@@ -53,7 +62,7 @@ class RepairCreateViewModel(
         val urgency: String = "NORMAL",
         val expectedAt: String? = null,
         val remark: String = "",
-        val assignType: String = "RANDOM",
+        val assignType: String = "DESIGNATED",
         val assigneeId: Long? = null,
         val schedule: RepairShiftDto? = null,
         val relatedRepairNo: String = "",
@@ -65,13 +74,17 @@ class RepairCreateViewModel(
         val isFixture: Boolean get() = objectType == OBJECT_FIXTURE
 
         val canSubmit: Boolean
-            get() = !submitting && faultDescription.trim().isNotEmpty() &&
+            get() = !loading && error == null && !submitting && createdRepairNo == null && faultDescription.isNotBlank() &&
                 (if (isFixture) {
                     fixtureAssetId != null && station.trim().isNotEmpty()
                 } else {
                     machineId != null
                 }) &&
-                (assignType != "DESIGNATED" || assigneeId != null)
+                when (assignType) {
+                    "DESIGNATED" -> assigneeId != null && candidates.any { it.id == assigneeId }
+                    "RANDOM" -> schedule == null && (!candidatesLoaded || candidates.isNotEmpty())
+                    else -> false
+                }
     }
 
     private val _state = MutableStateFlow(UiState())
@@ -126,7 +139,8 @@ class RepairCreateViewModel(
 
     /** 指定派工需要候选人员；随机派工不取候选。 */
     fun loadCandidates() {
-        if (sessionStore.user?.hasPermission(Perm.REPAIR_CANDIDATES) != true) {
+        val user = sessionStore.user
+        if (user?.hasPermission(Perm.REPAIR_CANDIDATES) != true) {
             _state.update { it.copy(candidates = emptyList(), candidatesError = "当前账号无权查询维修员") }
             return
         }
@@ -136,11 +150,12 @@ class RepairCreateViewModel(
         _state.update { it.copy(candidatesLoading = true, candidatesError = null, candidatesLoaded = false) }
         viewModelScope.launch {
             val result = repairRepository.candidates()
+            if (sessionStore.user?.userId != user.userId) return@launch
             _state.update {
                 it.copy(
                     candidatesLoading = false,
                     candidatesLoaded = result.isSuccess,
-                    candidates = result.getOrDefault(emptyList()),
+                    candidates = result.getOrDefault(emptyList()).repairCandidates(user),
                     candidatesError = result.exceptionOrNull()?.let { error ->
                         error.message?.takeIf(String::isNotBlank) ?: "维修员加载失败"
                     }
@@ -210,9 +225,8 @@ class RepairCreateViewModel(
         val current = _state.value
         if (!current.canSubmit) return
 
+        _state.update { it.copy(submitting = true, message = null) }
         viewModelScope.launch {
-            _state.update { it.copy(submitting = true, message = null) }
-
             val request = RepairCreateRequest(
                 requestId = "",
                 objectType = current.objectType,
@@ -272,7 +286,7 @@ class RepairCreateViewModel(
                 urgency = "NORMAL",
                 expectedAt = null,
                 remark = "",
-                assignType = "RANDOM",
+                assignType = "DESIGNATED",
                 assigneeId = null,
                 schedule = null,
                 relatedRepairNo = "",

@@ -21,6 +21,7 @@ import com.scxd.gig.app.ui.common.CaptureRequest
 import com.scxd.gig.app.ui.common.DetailPhotoPage
 import com.scxd.gig.app.ui.common.DetailPhotoSync
 import com.scxd.gig.app.ui.common.Tone
+import com.scxd.gig.app.ui.repair.repairActions
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -112,18 +113,22 @@ class PurchaseDetailViewModel(
     // 业务动作
     // ------------------------------------------------------------------
 
-    fun approve(result: String, reason: String?) = withOrder { order ->
+    fun approve(result: String, reason: String?) = withOrder(PurchaseActions::approve) { order ->
+        if (!validPurchaseDecision(result, reason)) {
+            fail("请选择审批结果，驳回时须填写原因")
+            return@withOrder
+        }
         val request = PurchaseApproveRequest(
             requestId = "",
             purchaseNo = purchaseNo,
             businessVersion = order.businessVersion!!,
             result = result,
-            reason = reason?.takeIf { it.isNotBlank() }
+            reason = reason?.trim()?.takeIf { it.isNotBlank() }
         )
         act(request) { id -> repository.approve(request.copy(requestId = id)) }
     }
 
-    fun procure(description: String?) = withOrder { order ->
+    fun procure(description: String?) = withOrder(PurchaseActions::procure) { order ->
         val request = PurchaseProcureRequest(
             requestId = "",
             purchaseNo = purchaseNo,
@@ -133,7 +138,7 @@ class PurchaseDetailViewModel(
         act(request) { id -> repository.procure(request.copy(requestId = id)) }
     }
 
-    fun arrive(remark: String?) = withOrder { order ->
+    fun arrive(remark: String?) = withOrder(PurchaseActions::arrive) { order ->
         val request = PurchaseArriveRequest(
             requestId = "",
             purchaseNo = purchaseNo,
@@ -143,7 +148,7 @@ class PurchaseDetailViewModel(
         act(request) { id -> repository.arrive(request.copy(requestId = id)) }
     }
 
-    fun receive(remark: String?) = withOrder { order ->
+    fun receive(remark: String?) = withOrder(PurchaseActions::receive) { order ->
         val request = PurchaseReceiveRequest(
             requestId = "",
             purchaseNo = purchaseNo,
@@ -158,14 +163,13 @@ class PurchaseDetailViewModel(
      * 所以先读一次维修单拿到当前轮次再跳转，避免提交一个服务端必然拒绝的轮次。
      */
     fun prepareResubmit(onReady: (String, Int, String) -> Unit) {
-        val order = _state.value.order ?: return
+        val order = actionableOrder(PurchaseActions::resubmit) ?: return
         val repairNo = order.repairNo
         val rejectedNo = order.purchaseNo
         if (repairNo.isNullOrBlank() || rejectedNo.isNullOrBlank()) {
             fail("单据信息不完整，请刷新后重试")
             return
         }
-        if (!_state.value.canAct) return
         _state.update { it.copy(submitting = true, message = null) }
         viewModelScope.launch {
             repairRepository.detail(repairNo).fold(
@@ -174,6 +178,8 @@ class PurchaseDetailViewModel(
                     val roundNo = detail.order?.currentRoundNo
                     if (roundNo == null) {
                         fail("维修单缺少当前轮次，无法重提")
+                    } else if (!repairActions(detail, _state.value.user).applyPurchase) {
+                        fail("当前维修单已不允许重提采购，请刷新维修单")
                     } else {
                         onReady(repairNo, roundNo, rejectedNo)
                     }
@@ -195,9 +201,17 @@ class PurchaseDetailViewModel(
     // 内部
     // ------------------------------------------------------------------
 
-    private fun withOrder(block: (PurchaseOrderDto) -> Unit) {
-        val order = _state.value.order
-        if (order == null || order.businessVersion == null) {
+    /** 弹窗期间可能发生刷新，提交时按最新详情重新判定。 */
+    private fun actionableOrder(allowed: (PurchaseActions) -> Boolean): PurchaseOrderDto? {
+        val current = _state.value
+        val detail = current.detail ?: return null
+        if (!current.canAct || !allowed(computeActions(detail, current.user))) return null
+        return detail.order
+    }
+
+    private fun withOrder(allowed: (PurchaseActions) -> Boolean, block: (PurchaseOrderDto) -> Unit) {
+        val order = actionableOrder(allowed) ?: return
+        if (order.businessVersion == null) {
             fail("单据信息不完整，请刷新后重试")
             return
         }
@@ -249,3 +263,6 @@ class PurchaseDetailViewModel(
 
 const val STAGE_PURCHASE_EVIDENCE = "PURCHASE_EVIDENCE"
 const val STAGE_ARRIVED = "ARRIVED"
+
+internal fun validPurchaseDecision(result: String, reason: String?): Boolean =
+    result == "APPROVED" || (result == "REJECTED" && !reason.isNullOrBlank())

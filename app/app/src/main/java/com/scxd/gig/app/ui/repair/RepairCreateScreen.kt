@@ -122,7 +122,7 @@ fun RepairCreateScreen(
                     ErrorBlock(message = state.error!!, onRetry = viewModel::retryLoad)
 
                 else -> {
-                    NoticeBanner("工厂和车间已自动带入，仅派给本车间维修员。接单后由维修员手动开工。", Tone.INFO)
+                    NoticeBanner("工厂和车间已自动带入，仅派给本车间维修员。接单后由维修员拍到岗照开工。", Tone.INFO)
                     SectionCard(title = "报修信息") {
                         OrderFacts("工厂" to location.factoryLabel(location.factoryId),
                             "车间" to location.workshopLabel(location.workshopId))

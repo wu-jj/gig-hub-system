@@ -61,7 +61,9 @@ data class RepairOrderDetailDto(
     val assignments: List<RepairAssignmentDto> = emptyList(),
     val exceptions: List<RepairExceptionDto> = emptyList(),
     val availableActions: List<String> = emptyList(),
-    val currentHandlerName: String? = null
+    val currentHandlerName: String? = null,
+    /** 仅对有作废权限但仍有未处置采购的经办人提示原因。 */
+    val voidBlockedByPurchase: Boolean = false
 )
 
 @Serializable

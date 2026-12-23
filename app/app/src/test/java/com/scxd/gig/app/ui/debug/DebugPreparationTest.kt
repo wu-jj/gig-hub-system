@@ -1,6 +1,9 @@
 package com.scxd.gig.app.ui.debug
 
+import com.scxd.gig.app.core.constant.Roles
 import com.scxd.gig.app.core.util.PendingRequestIds
+import com.scxd.gig.app.data.model.UserAccountDto
+import com.scxd.gig.app.data.model.UserVo
 import com.scxd.gig.app.data.model.DebugDefectRequest
 import com.scxd.gig.app.data.model.DebugInspectRequest
 import kotlinx.serialization.encodeToString
@@ -15,18 +18,46 @@ import org.junit.Test
 
 /** 核对实际序列化的派发与重派请求，避免只校验了页面而漏传准备记录。 */
 class DebugPreparationTest {
+    @Test
+    fun `派发和重派仅保留本厂本车间启用调试员`() {
+        val user = UserVo(factoryId = 1, workshopId = 2)
+        val valid = UserAccountDto(id = 7, enabled = true, roles = listOf(Roles.DEBUGGER),
+            factoryId = 1, workshopId = 2)
+        val candidates = listOf(valid, valid.copy(enabled = false), valid.copy(factoryId = 3),
+            valid.copy(workshopId = 4), valid.copy(roles = listOf(Roles.INSPECTOR)), valid.copy(id = null))
+        assertEquals(listOf(valid), candidates.debugCandidates(user))
+    }
+
     private val form = DebugDispatchForm(
         DebugPreparationItem.entries.reversed().toSet(), "DESIGNATED", 7L, " 已补齐刀具 ", " "
     )
     private val expected = listOf("机台清扫", "机台可作业", "刀具", "夹具", "其他物品")
 
     @Test
-    fun `任意缺一项均不能派发或重派`() {
-        assertNull(emptySet<DebugPreparationItem>().confirmedItems())
-        DebugPreparationItem.entries.forEach { item ->
-            val incomplete = form.copy(readyItems = form.readyItems - item)
-            assertNull(incomplete.publishRequest("D1", 2))
-            assertNull(incomplete.reissueRequest("D1", 2, "F1"))
+    fun `未指定人员或未知分配方式不能提交，主动选随机不带旧人`() {
+        for (invalid in listOf(form.copy(assigneeId = null), form.copy(assignType = "UNKNOWN"))) {
+            assertNull(invalid.publishRequest("D1", 2))
+            assertNull(invalid.reissueRequest("D1", 3, "F1"))
+        }
+        assertNull(requireNotNull(form.copy(assignType = "RANDOM").publishRequest("D1", 2)).assigneeId)
+    }
+
+    @Test
+    fun `遍历五项勾选组合，前四项齐备才能派发或重派并且仅提交实勾项目`() {
+        val options = DebugPreparationItem.entries
+        for (mask in 0 until (1 shl options.size)) {
+            val selected = options.filterIndexed { index, _ -> mask and (1 shl index) != 0 }.toSet()
+            val current = form.copy(readyItems = selected)
+            val publish = current.publishRequest("D1", 2)
+            val reissue = current.reissueRequest("D1", 2, "F1")
+            if (mask and 15 == 15) {
+                val items = if (DebugPreparationItem.OTHER in selected) expected else expected.take(4)
+                assertEquals(items, publish?.preparationItems)
+                assertEquals(items, reissue?.preparationItems)
+            } else {
+                assertNull(publish)
+                assertNull(reissue)
+            }
         }
     }
 

@@ -5,6 +5,7 @@ import com.scxd.gig.attachment.dto.AttachmentDTO;
 import com.scxd.gig.attachment.entity.Attachment;
 import com.scxd.gig.attachment.enums.AttachmentBizType;
 import com.scxd.gig.attachment.enums.AttachmentStage;
+import com.scxd.gig.attachment.enums.AttachmentSyncStatus;
 import com.scxd.gig.attachment.repository.AttachmentRepository;
 import com.scxd.gig.audit.command.AuditCommand;
 import com.scxd.gig.audit.entity.BizEvent;
@@ -50,6 +51,7 @@ import com.scxd.gig.security.authentication.user.infrastructure.UserRepository;
 import com.scxd.gig.security.authorization.BizRole;
 import com.scxd.gig.security.authorization.CurrentOperatorService;
 import com.scxd.gig.security.authorization.OperatorContext;
+import com.scxd.gig.security.authorization.WorkOrderPermissions;
 import com.scxd.gig.sequence.SequenceService;
 import com.scxd.gig.util.JsonUtil;
 import com.scxd.gig.util.TimeUtil;
@@ -63,9 +65,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
-import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -393,8 +395,8 @@ public class PurchaseOrderService {
         List<Attachment> arrivedPhotos = attachmentRepository
                 .findByBizTypeAndBizNoAndStageOrderByUploadedAtAscIdAsc(AttachmentBizType.PURCHASE,
                         order.getPurchaseNo(), AttachmentStage.ARRIVED);
-        if (arrivedPhotos.isEmpty()) {
-            throw new ServiceException("登记到货前必须至少上传一张到货凭证");
+        if (!hasArrivalPhoto(order, arrivedPhotos)) {
+            throw new ServiceException("登记到货前必须至少上传一张本版本的到货凭证");
         }
 
         String previousState = order.getStatus().name();
@@ -441,7 +443,7 @@ public class PurchaseOrderService {
     // ------------------------------------------------------------------
 
     /**
-     * 当前负责维修员本人确认领用：结束本版本关联的待料区间；
+     * 当前负责维修员本人确认领用：结束本轮本版本及同组此前驳回版本的待料区间；
      * 同一维修单不再有未结束待料时恢复维修中，否则保持采购中。
      */
     @Transactional
@@ -472,8 +474,9 @@ public class PurchaseOrderService {
         order.touch(operator.userId(), now);
         PurchaseOrder saved = purchaseOrderRepository.save(order);
 
-        List<RepairWaitRecord> ownWaits = repairWaitRecordRepository
-                .findByPurchaseNoAndEndedAtIsNullOrderByStartedAtAscIdAsc(order.getPurchaseNo());
+        List<RepairWaitRecord> openWaits = repairWaitRecordRepository
+                .findByRepairNoAndEndedAtIsNullOrderByStartedAtAscIdAsc(repair.getRepairNo());
+        List<RepairWaitRecord> ownWaits = receiptWaits(order, repair, openWaits);
         ownWaits.forEach(record -> record.end(now, operator.userId(), null));
         if (!ownWaits.isEmpty()) {
             repairWaitRecordRepository.saveAll(ownWaits);
@@ -519,6 +522,32 @@ public class PurchaseOrderService {
         return PurchaseActionResult.of(saved, repair.getStatus().name(), event.getOperationNo(), now);
     }
 
+    /**
+     * 选出本次领用能结束的待料区间。驳回后重提仍在等同一批物料，保留各版本的开始时间。
+     * 当前版本已手工恢复或不属于本轮时，补领不能结束其他待料。
+     */
+    private List<RepairWaitRecord> receiptWaits(PurchaseOrder order, RepairOrder repair,
+                                                List<RepairWaitRecord> openWaits) {
+        List<RepairWaitRecord> roundWaits = openWaits.stream()
+                .filter(wait -> Objects.equals(order.getRepairNo(), wait.getRepairNo()))
+                .filter(wait -> Objects.equals(repair.getCurrentRoundNo(), wait.getRoundNo()))
+                .toList();
+        if (roundWaits.stream().noneMatch(wait -> order.getPurchaseNo().equals(wait.getPurchaseNo()))) {
+            return List.of();
+        }
+        var purchaseNos = new HashSet<String>();
+        purchaseNos.add(order.getPurchaseNo());
+        if (order.getVersion() > 1) {
+            purchaseOrderRepository.findByGroupNoOrderByVersionAsc(order.getGroupNo()).stream()
+                    .filter(version -> order.getRepairNo().equals(version.getRepairNo()))
+                    .filter(version -> version.getVersion() < order.getVersion())
+                    .filter(version -> version.getStatus() == PurchaseOrderStatus.REJECTED)
+                    .map(PurchaseOrder::getPurchaseNo)
+                    .forEach(purchaseNos::add);
+        }
+        return roundWaits.stream().filter(wait -> purchaseNos.contains(wait.getPurchaseNo())).toList();
+    }
+
     // ------------------------------------------------------------------
     // 查询
     // ------------------------------------------------------------------
@@ -554,6 +583,8 @@ public class PurchaseOrderService {
         Map<String, List<PurchaseItem>> itemMap = loadItems(
                 versions.stream().map(PurchaseOrder::getPurchaseNo).toList());
 
+        List<Attachment> attachments = attachmentRepository
+                .findByBizTypeAndBizNoOrderByUploadedAtAscIdAsc(AttachmentBizType.PURCHASE, order.getPurchaseNo());
         return new PurchaseOrderDetailDTO(
                 PurchaseOrderDTO.of(order, items),
                 items.stream().map(PurchaseItemDTO::of).toList(),
@@ -561,11 +592,55 @@ public class PurchaseOrderService {
                         .map(version -> PurchaseOrderDTO.of(version,
                                 itemMap.getOrDefault(version.getPurchaseNo(), List.of())))
                         .toList(),
-                attachmentRepository.findByBizTypeAndBizNoOrderByUploadedAtAscIdAsc(AttachmentBizType.PURCHASE,
-                                order.getPurchaseNo())
-                        .stream().map(AttachmentDTO::of).toList(),
-                auditService.trace(order.getPurchaseNo())
+                attachments.stream().map(AttachmentDTO::of).toList(),
+                auditService.trace(AuditBusinessType.PURCHASE, order.getPurchaseNo()),
+                managementActions(operator, order, versions, attachments)
         );
+    }
+
+    /** 详情沿用读取时已校验的车间范围。管理操作需另有业务角色，写入时仍由各动作独立校验。 */
+    private List<String> managementActions(OperatorContext operator, PurchaseOrder order,
+                                           List<PurchaseOrder> versions, List<Attachment> attachments) {
+        if (operator.workshopId() == null || !operator.hasAny(BizRole.WORKSHOP_DIRECTOR, BizRole.REPAIR_SUPERVISOR)
+                || versions.isEmpty() || !order.getPurchaseNo().equals(versions.get(versions.size() - 1).getPurchaseNo())) {
+            return List.of();
+        }
+        // 缺失或已终结的关联维修单仅保留历史查询。
+        boolean active = repairOrderRepository.findByRepairNo(order.getRepairNo())
+                .map(RepairOrder::getStatus).filter(status -> !status.isTerminal()).isPresent();
+        if (!active) {
+            return List.of();
+        }
+        var codes = operator.permissionCodes();
+        if (order.getStatus() == PurchaseOrderStatus.PENDING_APPROVAL && codes.contains(WorkOrderPermissions.APPROVE_PURCHASE)) {
+            return List.of("APPROVE");
+        }
+        if (!operator.has(BizRole.REPAIR_SUPERVISOR)) {
+            return List.of();
+        }
+        if (order.getStatus() == PurchaseOrderStatus.APPROVED && codes.contains(WorkOrderPermissions.PROCURE)) {
+            return List.of("PROCURE");
+        }
+        if (order.getStatus() != PurchaseOrderStatus.PROCURING || !codes.contains(WorkOrderPermissions.ARRIVE_PURCHASE)) {
+            return List.of();
+        }
+        List<String> actions = new ArrayList<>();
+        if (codes.contains(WorkOrderPermissions.UPLOAD_ATTACHMENT)) {
+            actions.add("UPLOAD_ARRIVED");
+        }
+        if (hasArrivalPhoto(order, attachments)) {
+            actions.add("ARRIVE");
+        }
+        return actions;
+    }
+
+    /** 详情展示和实际登记使用相同凭证条件，旧版本或申请佐证不能作为到货凭证。 */
+    private boolean hasArrivalPhoto(PurchaseOrder order, List<Attachment> attachments) {
+        return attachments.stream().anyMatch(photo -> photo.getBizType() == AttachmentBizType.PURCHASE
+                && photo.getStage() == AttachmentStage.ARRIVED
+                && photo.getSyncStatus() == AttachmentSyncStatus.CONFIRMED
+                && Objects.equals(order.getPurchaseNo(), photo.getBizNo())
+                && Objects.equals(order.getVersion(), photo.getPurchaseVersion()));
     }
 
     // ------------------------------------------------------------------
@@ -593,15 +668,13 @@ public class PurchaseOrderService {
             if (null == item) {
                 throw new ServiceException(String.format("第 %d 行物品明细为空", row));
             }
-            if (null == item.quantity() || item.quantity().compareTo(BigDecimal.ZERO) <= 0) {
-                throw new ServiceException(String.format("第 %d 行数量必须为正数", row));
+            if (!item.validQuantity()) {
+                throw new ServiceException(String.format("第 %d 行数量须为不超过 9 位的正整数", row));
             }
             items.add(PurchaseItem.of(purchaseNo, row,
                     requireText(item.name(), String.format("第 %d 行物品名称不能为空", row)),
                     requireText(item.specification(), String.format("第 %d 行规格型号不能为空", row)),
-                    item.quantity(),
-                    normalize(item.unit()),
-                    requireText(item.purpose(), String.format("第 %d 行用途不能为空", row))));
+                    item.quantity(), item.unit(), item.purpose()));
         }
         return items;
     }

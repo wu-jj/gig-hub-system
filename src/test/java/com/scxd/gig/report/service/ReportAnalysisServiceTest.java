@@ -221,6 +221,52 @@ class ReportAnalysisServiceTest {
     }
 
     @Test
+    @DisplayName("已完工时覆盖待验收与返工中已完轮，零分钟只保留在明细和响应，平均与下钻导出同源")
+    void repairAveragesUsePositiveClosedMinutesAcrossActiveOrders() {
+        RepairOrder a = repair("A", 1L), b = repair("B", 2L), c = repair("C", 3L), d = repair("D", 4L);
+        a.transition(RepairOrderStatus.WAIT_CONFIRM, 4L, START.plusMinutes(26));
+        b.confirmRework(2);
+        c.confirmSuccess(START.plusMinutes(8));
+        d.voidOrder("重复", 2L, START.plusMinutes(80));
+        when(data.repairs(any(), eq(SCOPE))).thenReturn(List.of(a, b, c, d));
+        when(data.rounds(anyList())).thenReturn(Map.of(
+                "A", List.of(round("A", 1, 5, 25)),
+                "B", List.of(round("B", 1, 11, 51), round("B", 2, 70, null)),
+                "C", List.of(round("C", 1, 5, 5)),
+                "D", List.of(round("D", 1, 10, 70))));
+        when(data.waits(anyList())).thenReturn(Map.of(
+                "A", List.of(waiting("A", 6, 12), waiting("A", 10, 16)),
+                "B", List.of(waiting("B", 71, null)),
+                "C", List.of(waiting("C", 5, 5)),
+                "D", List.of(waiting("D", 15, 60))));
+
+        var work = report("REPAIR", "WORK_AVG", null, null, 1, true);
+        value(work, "WORK_AVG", "30");
+        value(work, "WORK_ONGOING", "50");
+        value(work, "CYCLE_AVG", "8");
+        value(work, "RESPONSE_AVG", "2");
+        assertThat(metric(work, "WORK_AVG").samples()).isEqualTo(2L);
+        assertThat(metric(work, "RESPONSE_AVG").samples()).isEqualTo(3L);
+        assertThat(metric(work, "CYCLE_AVG").samples()).isEqualTo(1L);
+        assertThat(work.report().rows()).extracting(Row::no).containsExactly("A", "B");
+        assertThat(sheet(work, "维修单").rows()).extracting(row -> row.get(0)).containsExactly("A", "B");
+        assertThat(sheet(work, "维修轮次").rows()).extracting(row -> row.get(0)).containsExactly("A", "B", "B");
+        assertThat(entries(work, "WORKSHOP").get(0).detail()).contains("平均已完工时 30.00 分钟");
+
+        var wait = report("REPAIR", "WAIT_AVG", null, null, 1, true);
+        value(wait, "WAIT_AVG", "10");
+        assertThat(metric(wait, "WAIT_AVG").samples()).isEqualTo(1L);
+        assertThat(wait.report().rows()).extracting(Row::no).containsExactly("A");
+        assertThat(sheet(wait, "原始待料区间").rows()).extracting(row -> row.get(0)).containsExactly("A", "A");
+
+        var all = report("REPAIR", null, null, null, 1, true);
+        assertThat(all.report().rows().get(2).detail()).contains("已完工时 0 分钟", "待料 0 分钟");
+        var main = sheet(all, "维修单");
+        assertThat(main.rows().get(2).get(main.headers().indexOf("已完工时（分钟）"))).isEqualTo(0L);
+        assertThat(main.rows().get(2).get(main.headers().indexOf("已结束待料（分钟）"))).isEqualTo(0L);
+    }
+
+    @Test
     @DisplayName("缺少轮次或时间倒置仅剔除对应无效时长，下钻可核对异常原单，作废不计样本")
     void badTimes() {
         RepairOrder a = repair("A", 1L), b = repair("B", 2L), c = repair("C", 3L);

@@ -3,7 +3,6 @@ package com.scxd.gig.debug.access;
 import com.scxd.gig.attachment.access.BizOrderScopeResolver;
 import com.scxd.gig.attachment.enums.AttachmentBizType;
 import com.scxd.gig.debug.entity.DebugFeedback;
-import com.scxd.gig.debug.entity.DebugOrder;
 import com.scxd.gig.debug.repository.DebugFeedbackRepository;
 import com.scxd.gig.debug.repository.DebugOrderRepository;
 import com.scxd.gig.exception.ServiceException;
@@ -43,13 +42,13 @@ public class DebugOrderScopeResolver implements BizOrderScopeResolver {
             if (feedback.isEmpty()) {
                 throw new ServiceException("现场反馈不存在");
             }
-            return requireOrder(feedback.get().getOrderNo()).getWorkshopId();
+            return requireWorkshop(feedback.get().getOrderNo());
         }
-        return requireOrder(bizNo.trim()).getWorkshopId();
+        return requireWorkshop(bizNo.trim());
     }
 
-    private DebugOrder requireOrder(String orderNo) {
-        return debugOrderRepository.findByOrderNo(orderNo)
+    private Long requireWorkshop(String orderNo) {
+        return debugOrderRepository.findWorkshopIdByOrderNo(orderNo)
                 .orElseThrow(() -> new ServiceException("调试单不存在"));
     }
 }

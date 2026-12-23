@@ -86,6 +86,9 @@ fun PurchaseApplyScreen(
                 NoticeBanner(text = state.message!!, tone = state.messageTone)
             }
 
+            // 重提明细尚未加载或已失效时，不开放空白编辑器。
+            if (state.items.isEmpty()) return@Column
+
             NoticeBanner(
                 text = if (viewModel.isResubmit) {
                     "重提会沿用原采购组并递增版本，旧版本的明细与驳回原因保持不变。"
@@ -181,7 +184,7 @@ private fun ItemEditor(
                 onValueChange = { value -> onChange { it.copy(quantity = value) } },
                 label = "数量",
                 required = true,
-                keyboardType = KeyboardType.Decimal,
+                keyboardType = KeyboardType.Number,
                 isError = item.quantityError != null,
                 supportingText = item.quantityError,
                 modifier = Modifier.weight(1f)
@@ -199,8 +202,8 @@ private fun ItemEditor(
         FormTextField(
             value = item.purpose,
             onValueChange = { value -> onChange { it.copy(purpose = value) } },
-            label = "用途",
-            required = true,
+            label = "用途（选填）",
+            required = false,
             singleLine = false,
             minLines = 2,
             maxLength = 500

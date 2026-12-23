@@ -40,11 +40,16 @@ fun DispatchDialog(
     descriptionRequired: Boolean,
     candidates: List<UserAccountDto>,
     confirmText: String = "提交",
+    initialAssigneeId: Long? = null,
     onConfirm: (String, Long?, String, String?) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var assignType by remember { mutableStateOf("RANDOM") }
-    var assigneeId by remember { mutableStateOf<Long?>(null) }
+    var assignType by remember(initialAssigneeId) {
+        mutableStateOf("DESIGNATED")
+    }
+    var selectedId by remember(initialAssigneeId) { mutableStateOf(initialAssigneeId) }
+    // 异步候选返回后再确认原执行人是否可选，不把已停用人员或旧候选带入请求。
+    val assigneeId = selectedId?.takeIf { id -> candidates.any { it.id == id } }
     var description by remember { mutableStateOf("") }
     var remark by remember { mutableStateOf("") }
 
@@ -66,7 +71,7 @@ fun DispatchDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                listOf("RANDOM" to "随机派发", "DESIGNATED" to "指定人员").forEach { option ->
+                listOf("DESIGNATED" to "指定人员", "RANDOM" to "随机派发").forEach { option ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -101,13 +106,13 @@ fun DispatchDialog(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { assigneeId = candidate.id }
+                                    .clickable { selectedId = candidate.id }
                                     .padding(vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 RadioButton(
                                     selected = assigneeId == candidate.id,
-                                    onClick = { assigneeId = candidate.id }
+                                    onClick = { selectedId = candidate.id }
                                 )
                                 Spacer(Modifier.width(4.dp))
                                 Text(

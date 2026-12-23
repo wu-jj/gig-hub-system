@@ -5,6 +5,7 @@ import com.scxd.gig.attachment.dto.AttachmentDTO;
 import com.scxd.gig.attachment.entity.Attachment;
 import com.scxd.gig.attachment.enums.AttachmentBizType;
 import com.scxd.gig.attachment.enums.AttachmentStage;
+import com.scxd.gig.attachment.enums.AttachmentSyncStatus;
 import com.scxd.gig.attachment.repository.AttachmentRepository;
 import com.scxd.gig.audit.command.AuditCommand;
 import com.scxd.gig.audit.entity.BizEvent;
@@ -122,11 +123,13 @@ public class DebugOrderService {
 
     private static final String ACTION_CREATE = "DEBUG_CREATE";
 
+    private static final String ACTION_REBUILD = "DEBUG_REBUILD";
+
+    private static final String REBUILD_EVENT = "REBUILD";
+
     private static final String ACTION_PUBLISH = "DEBUG_PUBLISH";
 
     private static final String ACTION_CREATE_AND_PUBLISH = "DEBUG_CREATE_AND_PUBLISH";
-
-    private static final String READY_ITEMS = "机台清扫,机台可作业,刀具,夹具,其他物品";
 
     private static final String ACTION_REISSUE = "DEBUG_REISSUE";
 
@@ -150,9 +153,6 @@ public class DebugOrderService {
 
     private static final Set<DebugOrderStatus> FEEDBACK_ALLOWED = Set.of(
             DebugOrderStatus.WAIT_ACCEPT, DebugOrderStatus.DEBUGGING, DebugOrderStatus.REWORKING);
-
-    private static final Set<DebugOrderStatus> SUBMIT_ALLOWED = Set.of(
-            DebugOrderStatus.DEBUGGING, DebugOrderStatus.REWORKING);
 
     private final DebugOrderRepository debugOrderRepository;
 
@@ -199,14 +199,47 @@ public class DebugOrderService {
     public DebugActionResult create(DebugOrderCreateCommand command) {
         OperatorContext operator = currentOperatorService.current();
         requireDirector(operator);
+        if (command.sourceOrderNo() != null || command.sourceBusinessVersion() != null) {
+            return rebuild(command, operator);
+        }
         return idempotencyService.execute(command.requestId(), ACTION_CREATE, DebugActionResult.class,
-                () -> doCreate(command, operator));
+                () -> doCreate(command, operator, null));
     }
 
-    private DebugActionResult doCreate(DebugOrderCreateCommand command, OperatorContext operator) {
+    /** 原单保持只读。同一请求直接回放首次结果，其他请求必须在原单锁内核对重建流水。 */
+    private DebugActionResult rebuild(DebugOrderCreateCommand command, OperatorContext operator) {
+        // 超级管理员只读历史业务，即使账号兼任主任也不能从作废单重建。
+        if (operator.isAdmin() || !operator.permissionCodes().contains(WorkOrderPermissions.CREATE_DEBUG)) {
+            throw new ForbiddenException("关联重建仅限有建单权限的本车间主任，超级管理员只读");
+        }
+        if (!StringUtils.hasText(command.sourceOrderNo()) || command.sourceBusinessVersion() == null) {
+            throw new ServiceException("关联重建必须同时提供原调试单号和业务版本");
+        }
+        String requestId = requireText(command.requestId(), "请求标识不能为空");
+        DebugOrder source = debugOrderRepository.findByOrderNoAndWorkshopId(
+                        command.sourceOrderNo().trim(), operator.workshopId())
+                .orElseThrow(() -> new ForbiddenException("原调试单不存在或不属于本车间"));
+        requireVersion(source, command.sourceBusinessVersion());
+        if (source.getStatus() != DebugOrderStatus.VOIDED) {
+            throw new BusinessConflictException("仅已作废的调试单可以关联重建");
+        }
+        requireText(source.getVoidReason(), "原调试单缺少作废原因，不能关联重建");
+        String key = scopedRequestKey(operator, source.getOrderNo() + ":" + requestId);
+        return idempotencyService.executeReserved(key, ACTION_REBUILD, operator, DebugActionResult.class, () -> {
+            if (auditService.hasActionForUpdate(AuditBusinessType.DEBUG, source.getOrderNo(), REBUILD_EVENT)) {
+                throw new BusinessConflictException("该调试单已关联重建，请刷新原单查看新单号");
+            }
+            return doCreate(command, operator, source);
+        });
+    }
+
+    private DebugActionResult doCreate(DebugOrderCreateCommand command, OperatorContext operator, DebugOrder source) {
         Machine machine = requireMachine(command.machineId(), operator.workshopId());
         Product product = requireProduct(command.productId());
         ProcessInfo process = requireProcess(command.processId());
+        if (source != null) {
+            requireProductProcess(product, process);
+        }
         String items = joinItems(command.preparationItems(), "准备未完成时至少记录一项缺项");
         String description = requireText(command.preparationDescription(), "准备说明不能为空");
         LocalDateTime now = TimeUtil.now();
@@ -215,12 +248,26 @@ public class DebugOrderService {
         DebugOrder saved = debugOrderRepository.save(order);
         String orderNo = order.getOrderNo();
 
+        if (source != null) {
+            auditService.record(AuditCommand.builder()
+                    .businessType(AuditBusinessType.DEBUG)
+                    .businessNo(source.getOrderNo())
+                    .action(REBUILD_EVENT)
+                    .previousState(source.getStatus().name())
+                    .nextState(source.getStatus().name())
+                    .newBizNo(orderNo)
+                    .reason(source.getVoidReason())
+                    .requestId(command.requestId())
+                    .occurredAt(now)
+                    .build());
+        }
         BizEvent event = auditService.record(AuditCommand.builder()
                 .businessType(AuditBusinessType.DEBUG)
                 .businessNo(orderNo)
-                .action("CREATE")
+                .action(source == null ? "CREATE" : "CREATE_FROM_VOID")
+                .targetRecord(source == null ? null : source.getOrderNo())
                 .nextState(saved.getStatus().name())
-                .reason(description)
+                .reason(source == null ? description : source.getVoidReason())
                 .detail(items)
                 .requestId(command.requestId())
                 .occurredAt(now)
@@ -236,7 +283,7 @@ public class DebugOrderService {
     }
 
     /**
-     * 创建五项准备已确认的新单并直接派发。待接单是首个持久化状态，准备记录只保存确认完成。
+     * 创建必备条件已齐备的新单并直接派发。准备记录只保留主任实际确认的项目。
      */
     @Transactional
     public DebugActionResult createReady(DebugReadyOrderCommand command) {
@@ -252,13 +299,12 @@ public class DebugOrderService {
             Machine machine = requireMachine(command.machineId(), operator.workshopId());
             Product product = requireProduct(command.productId());
             ProcessInfo process = requireProcess(command.processId());
-            if (!productProcessRepository.existsByProductIdAndProcessId(product.getId(), process.getId())) {
-                throw new ServiceException("所选工序不属于该产品的可用工序");
-            }
+            requireProductProcess(product, process);
             Assignee assignee = resolveAssignee(command.assignType().name(), command.assigneeId(), operator.workshopId());
             DebugOrder order = newOrder(machine, product, process, command.programDescription(),
                     command.expectedAt(), command.remark(), operator.userId());
-            return publishFirstDispatch(order, assignee, READY_ITEMS, normalize(command.preparationDescription()),
+            String items = DebugPreparation.confirmed(command.otherItemsReady());
+            return publishFirstDispatch(order, assignee, items, normalize(command.preparationDescription()),
                     operator, requestId, true);
         });
     }
@@ -279,7 +325,7 @@ public class DebugOrderService {
             byte[] digest = MessageDigest.getInstance("SHA-256").digest(scopedId.getBytes(StandardCharsets.UTF_8));
             return HexFormat.of().formatHex(digest);
         } catch (NoSuchAlgorithmException exception) {
-            throw new IllegalStateException("无法生成新单派发请求标识", exception);
+            throw new IllegalStateException("无法生成调试单请求标识", exception);
         }
     }
 
@@ -318,8 +364,8 @@ public class DebugOrderService {
             throw new BusinessConflictException("存在未处理的现场反馈，请使用重派动作");
         }
 
+        String items = DebugPreparation.confirmed(command.preparationItems());
         Assignee assignee = resolveAssignee(command.assignType(), command.assigneeId(), order.getWorkshopId());
-        String items = joinItems(command.preparationItems(), "请确认本次准备项目");
         String description = normalize(command.preparationDescription());
         return publishFirstDispatch(order, assignee, items, description, operator, command.requestId(), false);
     }
@@ -398,9 +444,9 @@ public class DebugOrderService {
             throw new BusinessConflictException("该现场反馈已处理");
         }
 
-        Assignee assignee = resolveAssignee(command.assignType(), command.assigneeId(), order.getWorkshopId());
-        String items = joinItems(command.preparationItems(), "请确认本次准备项目");
+        String items = DebugPreparation.confirmed(command.preparationItems());
         String resolution = requireText(command.resolutionDescription(), "准备处理说明不能为空");
+        Assignee assignee = resolveAssignee(command.assignType(), command.assigneeId(), order.getWorkshopId());
         String previousState = order.getStatus().name();
         LocalDateTime now = TimeUtil.now();
         int dispatchNo = order.getCurrentDispatchNo() + 1;
@@ -589,7 +635,7 @@ public class DebugOrderService {
     @Transactional
     public DebugActionResult submit(DebugSubmitCommand command) {
         OperatorContext operator = currentOperatorService.current();
-        if (!operator.has(BizRole.DEBUGGER)) {
+        if (!operator.has(BizRole.DEBUGGER) || operator.workshopId() == null) {
             throw new ForbiddenException("仅调试员可提交送检");
         }
         return idempotencyService.execute(command.requestId(), ACTION_SUBMIT, DebugActionResult.class,
@@ -597,18 +643,20 @@ public class DebugOrderService {
     }
 
     private DebugActionResult doSubmit(DebugSubmitCommand command, OperatorContext operator) {
-        DebugOrder order = requireOrder(command.orderNo());
-        requireWorkshopScope(operator, order);
+        DebugOrder order = debugOrderRepository.findByOrderNoAndWorkshopId(
+                        requireText(command.orderNo(), "调试单号不能为空"), operator.workshopId())
+                .orElseThrow(() -> new ForbiddenException("调试单不存在或不属于本车间"));
         requireVersion(order, command.businessVersion());
-        if (!SUBMIT_ALLOWED.contains(order.getStatus())) {
+        if (!order.getStatus().isExecuting()) {
             throw new BusinessConflictException("当前状态不允许提交送检");
         }
         requireCurrentAssignee(order, operator);
         requireCurrentDispatch(order, command.dispatchNo());
         requireCurrentRound(order, command.roundNo());
-        DebugRound round = requireRound(order.getOrderNo(), order.getCurrentRoundNo());
-        if (round.isSubmitted()) {
-            throw new BusinessConflictException("当前轮已送检，不重复创建待检项");
+        DebugRound round = debugRoundRepository.findForUpdateByOrderNoAndRoundNo(order.getOrderNo(), order.getCurrentRoundNo())
+                .orElseThrow(() -> new BusinessConflictException("当前调试轮次不存在"));
+        if (round.isSubmitted() || round.isJudged()) {
+            throw new BusinessConflictException("当前轮已送检或判定，不重复创建待检项");
         }
         requirePhotos(order, round);
 
@@ -1018,7 +1066,7 @@ public class DebugOrderService {
                                 defectsByRound.getOrDefault(round.getRoundNo(), List.of())))
                         .toList(),
                 attachments,
-                auditService.trace(order.getOrderNo())
+                auditService.trace(AuditBusinessType.DEBUG, order.getOrderNo())
         );
     }
 
@@ -1100,20 +1148,19 @@ public class DebugOrderService {
     }
 
     private void requirePhotos(DebugOrder order, DebugRound round) {
-        List<Attachment> productPhotos = attachmentRepository
-                .findByBizTypeAndBizNoAndStageAndRoundNoOrderByUploadedAtAscIdAsc(AttachmentBizType.DEBUG,
-                        order.getOrderNo(), AttachmentStage.PRODUCT, round.getRoundNo());
-        if (productPhotos.isEmpty()) {
-            throw new ServiceException("本轮缺少产品完工照，不能送检；返工必须新增本轮产品照");
+        // 反馈重派时轮次不变，轮次表记录的仍是开轮派次。两种照片都必须属于主单当前派次和本人。
+        List<Attachment> photos = attachmentRepository.findForSubmissionByBizTypeAndBizNoAndRoundNo(
+                        AttachmentBizType.DEBUG, order.getOrderNo(), round.getRoundNo()).stream()
+                .filter(photo -> photo.getSyncStatus() == AttachmentSyncStatus.CONFIRMED)
+                .filter(photo -> order.getCurrentDispatchNo().equals(photo.getDispatchNo()))
+                .filter(photo -> order.getCurrentAssigneeId().equals(photo.getUploaderId()))
+                .toList();
+        if (photos.stream().noneMatch(photo -> photo.getStage() == AttachmentStage.PRODUCT)) {
+            throw new ServiceException("本批次、本轮缺少本人提交的产品完工照，不能送检");
         }
-        if (RoundReasonType.FIRST != round.getReasonType()) {
-            return;
-        }
-        List<Attachment> stationPhotos = attachmentRepository
-                .findByBizTypeAndBizNoAndStageAndDispatchNoOrderByUploadedAtAscIdAsc(AttachmentBizType.DEBUG,
-                        order.getOrderNo(), AttachmentStage.STATION, order.getCurrentDispatchNo());
-        if (stationPhotos.isEmpty()) {
-            throw new ServiceException("首轮送检必须上传本批次工位照");
+        if (round.getReasonType() == RoundReasonType.FIRST && photos.stream().noneMatch(
+                photo -> photo.getStage() == AttachmentStage.STATION && order.matchesStationCode(photo.getMachineCode()))) {
+            throw new ServiceException("首轮送检必须上传本人本批次、本轮的工位照，机台水印须与调试单一致");
         }
     }
 
@@ -1242,6 +1289,12 @@ public class DebugOrderService {
             throw new ServiceException("工序已停用，不能用于派单");
         }
         return process;
+    }
+
+    private void requireProductProcess(Product product, ProcessInfo process) {
+        if (!productProcessRepository.existsByProductIdAndProcessId(product.getId(), process.getId())) {
+            throw new ServiceException("所选工序不属于该产品的可用工序");
+        }
     }
 
     private DebugOrder requireOrder(String orderNo) {

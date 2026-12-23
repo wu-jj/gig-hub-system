@@ -27,6 +27,10 @@ public interface DebugRoundRepository extends JpaRepository<DebugRound, Long>, J
 
     Optional<DebugRound> findByOrderNoAndRoundNo(String orderNo, Integer roundNo);
 
+    /** 上传与送检统一按主单、轮次的顺序加锁，重派沿用原轮，当前派次取自主单。 */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    Optional<DebugRound> findForUpdateByOrderNoAndRoundNo(String orderNo, Integer roundNo);
+
     /**
      * 检验佐证上传与本轮判定共用实际轮次行。主单的当前轮和状态在锁定查询中核对，
      * 避免复用读取车间归属时缓存的主单。准备反馈重派可沿用同一轮，派次以主单为准。

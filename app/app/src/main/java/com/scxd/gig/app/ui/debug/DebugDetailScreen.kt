@@ -72,11 +72,10 @@ fun DebugDetailScreen(
 
     var permissionDenied by remember { mutableStateOf(false) }
 
-    var showFeedback by remember { mutableStateOf(false) }
-    var showSubmit by remember { mutableStateOf(false) }
-    var showInspect by remember { mutableStateOf(false) }
-    var showVoid by remember { mutableStateOf(false) }
-    var showCorrection by remember { mutableStateOf(false) }
+    var showFeedback by remember(order?.orderNo, order?.currentDispatchNo, order?.currentRoundNo) { mutableStateOf(false) }
+    var showSubmit by remember(order?.orderNo, order?.currentDispatchNo, order?.currentRoundNo) { mutableStateOf(false) }
+    var showVoid by remember(order?.orderNo, order?.businessVersion) { mutableStateOf(false) }
+    var showCorrection by remember(order?.orderNo, order?.businessVersion) { mutableStateOf(false) }
     val feedback = detail?.feedbacks?.firstOrNull { it.handled == false }
     // 变更单据版本或待处理反馈后必须重新核实，不沿用上一次勾选或弹窗。
     var readyItems by remember(order?.orderNo, order?.businessVersion, feedback?.feedbackNo) {
@@ -111,7 +110,7 @@ fun DebugDetailScreen(
         )
     }
 
-    val actions = detail?.let { computeDebugActions(it, state.user) } ?: DebugActions()
+    val actions = detail?.let { computeDebugActions(it, state.user, state.pendingPhotos) } ?: DebugActions()
     // 每轮最多一张检验佐证。离线暂存后应先同步或处理原记录，避免重复上传导致无法判定。
     val evidencePending = actions.evidencePhoto && state.pendingPhotos.any {
         it.stage == STAGE_EVIDENCE && it.roundNo == order?.currentRoundNo
@@ -137,8 +136,8 @@ fun DebugDetailScreen(
                 val primary: Pair<String, () -> Unit>? = when {
                     actions.accept -> "确认接单" to { viewModel.accept() }
                     actions.claim -> "领取检验" to { viewModel.claim() }
-                    actions.inspect -> "提交检验结果" to { showInspect = true }
-                    actions.submit && actions.stationPhoto && "工位照" in missing ->
+                    actions.inspect -> "提交检验结果" to { viewModel.editInspection(InspectionDraft()) }
+                    actions.submit && actions.stationPhoto && !actions.productPhoto && "工位照" in missing ->
                         "拍工位照" to { startCapture(STAGE_STATION, "工位照", true) }
                     actions.submit && actions.productPhoto && "产品完工照" in missing ->
                         "拍产品完工照" to { startCapture(STAGE_PRODUCT, "产品完工照", false) }
@@ -150,7 +149,8 @@ fun DebugDetailScreen(
                     }
                     else -> null
                 }
-                Button(onClick = primary?.second ?: onBack, enabled = enabled && (!dispatching || dispatchReady),
+                Button(onClick = primary?.second ?: onBack,
+                    enabled = enabled && (!dispatching || dispatchReady) && !(actions.inspect && evidencePending),
                     modifier = Modifier.weight(1.3f)) {
                     Text(primary?.first ?: "返回列表")
                 }
@@ -216,11 +216,11 @@ fun DebugDetailScreen(
                     }
                     if (dispatching) {
                         SectionCard(title = "准备完成确认", trailing = {
-                            StatusChip("${readyItems.size}/${DebugPreparationItem.entries.size} 已确认",
+                            StatusChip(readyItems.confirmationProgress(),
                                 if (dispatchReady) Tone.SUCCESS else Tone.WARNING)
                         }) {
-                            Text(if (actions.reissue) "逐项核实已就绪。原单重派后需重新接单、拍照。"
-                                else "逐项核实已就绪，全部确认后才能派发。",
+                            Text(if (actions.reissue) "前四项必选，其他物品选填。原单重派后需重新接单、拍照。"
+                                else "前四项必选，其他物品选填。",
                                 style = MaterialTheme.typography.bodySmall)
                             PreparationChecks(readyItems, enabled) { item, checked ->
                                 readyItems = if (checked) readyItems + item else readyItems - item
@@ -250,9 +250,6 @@ fun DebugDetailScreen(
                             if (actions.feedbackPhoto) {
                                 add("拍准备反馈照" to { startCapture(STAGE_FEEDBACK, "准备反馈照", false) })
                             }
-                            if (actions.evidencePhoto && !evidencePending) {
-                                add("拍检验佐证" to { startCapture(STAGE_EVIDENCE, "检验佐证", false) })
-                            }
                             if (actions.supplement) {
                                 add("补拍" to { showSupplement = true })
                             }
@@ -262,7 +259,7 @@ fun DebugDetailScreen(
                         }
                         if (photoButtons.isEmpty() && !evidencePending) {
                             Text(
-                                text = "当前阶段不需要拍照。",
+                                text = if (actions.inspect) "判定不合格时可在表单中添加佐证。" else "当前阶段不需要拍照。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -378,7 +375,7 @@ fun DebugDetailScreen(
         }
     }
 
-    if (showFeedback) {
+    if (showFeedback && actions.feedback && enabled) {
         DebugFeedbackDialog(
             onConfirm = { items, description ->
                 showFeedback = false
@@ -388,7 +385,7 @@ fun DebugDetailScreen(
         )
     }
 
-    if (showSubmit) {
+    if (showSubmit && actions.submit && missing.isEmpty() && enabled) {
         ReasonDialog(
             title = "提交送检",
             label = "送检说明",
@@ -401,17 +398,19 @@ fun DebugDetailScreen(
         )
     }
 
-    if (showInspect) {
+    val inspectionDraft = state.inspectionDraft
+    if (inspectionDraft != null && actions.inspect && enabled && !evidencePending) {
         DebugInspectDialog(
-            onConfirm = { result, defects, remark ->
-                showInspect = false
-                viewModel.inspect(result, defects, remark)
-            },
-            onDismiss = { showInspect = false }
+            form = inspectionDraft,
+            actions = actions,
+            onChange = viewModel::editInspection,
+            onCapture = { startCapture(STAGE_EVIDENCE, "检验佐证", false) },
+            onConfirm = viewModel::inspect,
+            onDismiss = { viewModel.editInspection(null) }
         )
     }
 
-    if (showVoid) {
+    if (showVoid && actions.voidOrder && enabled) {
         ReasonDialog(
             title = "作废调试单",
             label = "作废原因",
@@ -424,9 +423,9 @@ fun DebugDetailScreen(
         )
     }
 
-    if (showCorrection && detail != null) {
+    if (showCorrection && detail != null && actions.correction && enabled) {
         DebugCorrectionDialog(
-            rounds = detail.rounds,
+            rounds = detail.correctableRounds(state.user),
             onConfirm = { relatedRoundNo, type, reason ->
                 showCorrection = false
                 viewModel.correction(relatedRoundNo, type, reason)
@@ -442,6 +441,7 @@ fun DebugDetailScreen(
             descriptionLabel = if (reissue) "准备处理说明" else "准备说明",
             descriptionRequired = reissue,
             candidates = state.candidates,
+            initialAssigneeId = if (reissue) order?.currentAssigneeId ?: feedback?.feedbackBy else null,
             confirmText = if (reissue) "重派" else "派发",
             onConfirm = { assignType, assigneeId, description, remark ->
                 showDispatch = false
@@ -452,18 +452,20 @@ fun DebugDetailScreen(
         )
     }
 
-    if (showSupplement && detail != null) {
+    if (showSupplement && detail != null && actions.supplement && enabled) {
         SupplementDialog(
-            originals = detail.attachments.filter { it.stage != STAGE_SUPPLEMENT },
+            originals = actions.supplementOriginals,
             onConfirm = { originalNo, reason ->
                 showSupplement = false
+                val original = actions.supplementOriginals.firstOrNull { it.attachmentNo == originalNo }
+                    ?: return@SupplementDialog
                 val target = order ?: return@SupplementDialog
                 capture(
                     CaptureRequest(
                         caption = "补拍",
                         stage = STAGE_SUPPLEMENT,
                         machineCode = machineCode,
-                        uploadMachineCode = null,
+                        uploadMachineCode = machineCode.takeIf { original.stage == STAGE_STATION },
                         roundNo = target.currentRoundNo,
                         dispatchNo = target.currentDispatchNo,
                         relatedOriginalNo = originalNo,

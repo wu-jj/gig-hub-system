@@ -145,6 +145,11 @@ public class DebugOrder {
     protected DebugOrder() {
     }
 
+    /** 工位照上传与送检都以主单机台号快照为准，台账后续改名不影响凭证。 */
+    public boolean matchesStationCode(String code) {
+        return machineCode != null && !machineCode.isBlank() && code != null && machineCode.trim().equals(code.trim());
+    }
+
     /**
      * 保存待准备：生成单号并固化本次任务内容，不产生派单时间。
      */

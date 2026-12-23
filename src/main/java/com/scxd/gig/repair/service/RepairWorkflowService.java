@@ -122,9 +122,7 @@ public class RepairWorkflowService {
         switch (action) {
             case START -> {
                 item = assignments.main(order);
-                item.start(now, false);
-                order.transition(hasOpenWait(order) ? RepairOrderStatus.PURCHASING : RepairOrderStatus.REPAIRING,
-                        null, now);
+                order.startRepair(item, hasOpenWait(order), now);
             }
             case DECLINE, HANDOVER, ASSIST -> {
                 item = participant(order, operatorId);

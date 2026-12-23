@@ -5,6 +5,7 @@ import com.scxd.gig.application.response.Response;
 import com.scxd.gig.exception.BusinessConflictException;
 import com.scxd.gig.exception.ForbiddenException;
 import com.scxd.gig.exception.ServiceException;
+import com.scxd.gig.exception.StorageWriteException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.support.DefaultMessageSourceResolvable;
 import org.springframework.dao.OptimisticLockingFailureException;
@@ -32,6 +33,13 @@ public class GlobalControllerAdvice {
     @ExceptionHandler(ServiceException.class)
     public Response<String> handle(ServiceException e) {
         return Response.failed(e.getMessage());
+    }
+
+    /** 区分对象存储不可用和业务拒绝，避免客户端把可补传照片标记为永久拒绝。 */
+    @ExceptionHandler(StorageWriteException.class)
+    public ResponseEntity<Response<String>> handle(StorageWriteException e) {
+        HttpStatus status = HttpStatus.SERVICE_UNAVAILABLE;
+        return ResponseEntity.status(status).body(Response.warning(e.getMessage(), status.value()));
     }
 
     /**

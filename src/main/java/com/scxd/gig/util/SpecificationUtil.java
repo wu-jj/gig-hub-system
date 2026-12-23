@@ -14,6 +14,25 @@ public class SpecificationUtil {
     private SpecificationUtil() {
     }
 
+    /** 主单快照中的下划线、百分号按字面值查找。 */
+    public static String containsPattern(String value) {
+        return "%" + value.trim().replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%";
+    }
+
+    /** 关键词命中任一列即可，整组再与车间、人员及其他筛选条件取交集。 */
+    public static void addKeywordPredicate(List<Predicate> predicates, CriteriaBuilder builder, Root<?> root,
+                                           String keyword, String... columns) {
+        if (!StringUtils.hasText(keyword)) {
+            return;
+        }
+        String pattern = containsPattern(keyword);
+        List<Predicate> matches = new ArrayList<>();
+        for (String column : columns) {
+            matches.add(builder.like(root.get(column), pattern, '!'));
+        }
+        predicates.add(builder.or(matches.toArray(Predicate[]::new)));
+    }
+
     public static <T> void addStringValuePredicate(List<Predicate> predicates, CriteriaBuilder builder, Root<T> root, String column, String value) {
         if (StringUtils.hasText(value)) {
             predicates.add(builder.equal(root.get(column), value));

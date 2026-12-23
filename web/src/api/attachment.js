@@ -20,11 +20,15 @@ export function listAttachments(bizType, bizNo, stage, roundNo) {
  * 同源读取工单凭证。沿用当前登录会话和车间权限，浏览器无需访问对象存储。
  * 预览和下载都检查文件响应，避免把业务错误或网关返回的网页保存成照片。
  */
-export async function attachmentBlob(attachmentNo, signal) {
+export async function attachmentBlob(attachmentNo, signal, { preview = false, large = false, onDownloadProgress } = {}) {
   const { data } = await http.get(`/attachment/${encodeURIComponent(attachmentNo)}/content`, {
+    // 旧服务可能忽略预览参数并返回原图。仅主动查看或下载原图时省略预览参数。
+    params: preview ? { preview: true, large: large || undefined } : undefined,
+    onDownloadProgress,
     responseType: 'blob',
     signal,
-    timeout: 120000,
+    // 原图保留弱网下载时间，预览明显超时则尽快展示重试入口。
+    timeout: preview ? (large ? 45000 : 15000) : 120000,
     silent: true
   })
   if (!data.size || /^(application\/(?:[\w.+-]+\+)?json|text\/html)\b/i.test(data.type)) {

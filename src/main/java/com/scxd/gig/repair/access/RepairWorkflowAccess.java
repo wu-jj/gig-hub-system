@@ -219,6 +219,17 @@ public class RepairWorkflowAccess {
         return List.copyOf(actions);
     }
 
+    /** 仅在有作废权限的单据详情检查全部采购，不能依据当前人可见的采购摘要推断。 */
+    public DetailActions detailActions(RepairOrder order, List<String> actions, RepairPurchaseGuard guard) {
+        if (!actions.contains("VOID") || guard == null || !guard.hasOpenPurchase(order.getRepairNo())) {
+            return new DetailActions(actions, false);
+        }
+        return new DetailActions(actions.stream().filter(action -> !"VOID".equals(action)).toList(), true);
+    }
+
+    public record DetailActions(List<String> availableActions, boolean voidBlockedByPurchase) {
+    }
+
     private void ownActions(Set<String> actions, RepairOrderStatus status, Set<Long> codes, boolean ready) {
         if (status == RepairOrderStatus.WAIT_ACCEPT && codes.contains(100202L)) {
             actions.add("ACCEPT");

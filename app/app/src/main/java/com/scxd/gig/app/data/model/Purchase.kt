@@ -47,7 +47,9 @@ data class PurchaseOrderDetailDto(
     val items: List<PurchaseItemDto> = emptyList(),
     val versions: List<PurchaseOrderDto> = emptyList(),
     val attachments: List<AttachmentDto> = emptyList(),
-    val events: List<AuditDto> = emptyList()
+    val events: List<AuditDto> = emptyList(),
+    /** 旧服务未返回动作时仍按本地角色和状态判断，空列表表示服务端明确不允许办理。 */
+    val managementActions: List<String>? = null
 )
 
 /** 采购物品明细。quantity 由后端 BigDecimal 输出，这里按文本保留原始精度。 */

@@ -1,6 +1,11 @@
 package com.scxd.gig.repair.service;
 
+import com.scxd.gig.exception.BusinessConflictException;
 import com.scxd.gig.exception.ForbiddenException;
+import com.scxd.gig.purchase.access.PurchaseRepairGuard;
+import com.scxd.gig.purchase.entity.PurchaseOrder;
+import com.scxd.gig.purchase.enums.PurchaseOrderStatus;
+import com.scxd.gig.purchase.repository.PurchaseOrderRepository;
 import com.scxd.gig.repair.access.RepairWorkflowAccess;
 import com.scxd.gig.repair.entity.RepairAssignment;
 import com.scxd.gig.repair.entity.RepairException;
@@ -25,6 +30,9 @@ import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /** 现场按钮、主单经办范围、协作审批与独立升级的权限边界。 */
@@ -56,6 +64,43 @@ class RepairWorkflowAccessTest {
         assertThat(actions(WORKER)).isEmpty();
         when(roster.manages(DIRECTOR, 2L)).thenReturn(true);
         assertThat(actions(DIRECTOR)).contains("REASSIGN", "RESUME", "ADD_HELPER");
+    }
+
+    @Test
+    @DisplayName("未处置采购只阻止作废，升级经办人仍可验收，实际作废仍受相同采购状态约束")
+    void openPurchaseOnlyBlocksVoid() {
+        OperatorContext manager = operator(5L, null, BizRole.PRODUCTION_MANAGER, 100204L, 100205L);
+        when(roster.manages(manager, 2L)).thenReturn(true);
+        order.transition(RepairOrderStatus.WAIT_CONFIRM, 4L, NOW);
+        order.escalate(5L);
+        PurchaseOrderRepository purchases = mock(PurchaseOrderRepository.class);
+        PurchaseRepairGuard guard = new PurchaseRepairGuard(purchases);
+        List<PurchaseOrderStatus> open = List.of(PurchaseOrderStatus.PENDING_APPROVAL,
+                PurchaseOrderStatus.APPROVED, PurchaseOrderStatus.PROCURING, PurchaseOrderStatus.ARRIVED);
+        PurchaseOrder purchase = mock(PurchaseOrder.class);
+        when(purchase.getPurchaseNo()).thenReturn("PO-1");
+        when(purchases.findByRepairNoAndStatusInOrderBySubmittedAtAscIdAsc(order.getRepairNo(), open))
+                .thenReturn(List.of(purchase));
+        var detail = access.detailActions(order, actions(manager), guard);
+        assertThat(detail.availableActions()).containsExactly("CONFIRM");
+        assertThat(detail.voidBlockedByPurchase()).isTrue();
+        verify(purchases).findByRepairNoAndStatusInOrderBySubmittedAtAscIdAsc(order.getRepairNo(), open);
+        assertThatThrownBy(() -> guard.requireNoOpenPurchase(order.getRepairNo()))
+                .isInstanceOf(BusinessConflictException.class).hasMessageContaining("PO-1");
+    }
+
+    @Test
+    @DisplayName("无作废权不查询采购也不提示，采购已处置或采购模块未接入时保留作废")
+    void voidCheckIsLimitedToAuthorizedDetails() {
+        PurchaseOrderRepository purchases = mock(PurchaseOrderRepository.class);
+        PurchaseRepairGuard guard = new PurchaseRepairGuard(purchases);
+        var readOnly = access.detailActions(order, List.of("CONFIRM"), guard);
+        assertThat(readOnly.voidBlockedByPurchase()).isFalse();
+        verifyNoInteractions(purchases);
+        var allowed = access.detailActions(order, List.of("VOID"), guard);
+        assertThat(allowed.availableActions()).containsExactly("VOID");
+        assertThat(allowed.voidBlockedByPurchase()).isFalse();
+        assertThat(access.detailActions(order, List.of("VOID"), null)).isEqualTo(allowed);
     }
 
     @Test

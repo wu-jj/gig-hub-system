@@ -35,7 +35,7 @@ public record DebugPublishCommand(
         @NotNull(message = "业务版本不能为空")
         Integer businessVersion,
 
-        @Schema(description = "本次确认的准备项目")
+        @Schema(description = "必选机台清扫、机台可作业、刀具、夹具，其他物品选填")
         List<String> preparationItems,
 
         @Schema(description = "准备完成说明")

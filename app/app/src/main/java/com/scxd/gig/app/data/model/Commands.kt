@@ -293,12 +293,12 @@ data class PurchaseApplyRequest(
     val remark: String? = null
 )
 
-/** 采购物品明细行。数量必须为正数且最多保留 3 位小数。 */
+/** 新申请和重提按整件填写。历史明细仍按原精度读取。 */
 @Serializable
 data class PurchaseItemRequest(
     val name: String,
     val specification: String,
-    val quantity: Double,
+    val quantity: Int,
     val unit: String? = null,
     val purpose: String
 )

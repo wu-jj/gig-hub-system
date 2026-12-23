@@ -127,9 +127,10 @@ class StatisticsRepositoryTest {
     }
 
     @Test
-    @DisplayName("维修按时和待料下钻复用有效单约束，区间先合并再折算分钟，个人不返回车间人员")
+    @DisplayName("已完轮次工时和已结束待料仅正分钟计入均值与下钻，响应保留零分钟，周期仅限成功单")
     void repairCardSamples() {
-        for (var metric : java.util.List.of(StatisticsMetric.ON_TIME, StatisticsMetric.WAIT)) {
+        for (var metric : java.util.List.of(StatisticsMetric.ON_TIME, StatisticsMetric.WAIT,
+                StatisticsMetric.REPAIR_TIME, StatisticsMetric.RESPONSE, StatisticsMetric.CYCLE)) {
             var query = new StatisticsQuery(DAY, StatisticsPeriod.DAY, metric, 1,
                     null, null, null, null, null, null, null);
             var result = repository.query(false, query, new StatisticsScope(12L, 7L), DAY, DAY.plusDays(1), 1);
@@ -139,6 +140,14 @@ class StatisticsRepositoryTest {
             verify(jdbc).queryForObject(sql.capture(), any(SqlParameterSource.class), ArgumentMatchers.<RowMapper<StatisticsTotals>>any());
             assertThat(sql.getValue()).contains("o.done_at <= o.expected_at", "cycle_minutes IS NOT NULL,on_time",
                     "o.current_round_no = 1 AND o.rework_count = 0 AND o.correction_count = 0",
+                    "o.status <> 'SUCCESS' OR (", "COUNT(*) = o.current_round_no",
+                    "SUM(CASE WHEN r.started_at <= r.finished_at", "r.round_no BETWEEN 1 AND o.current_round_no",
+                    "THEN TIMESTAMPDIFF(MINUTE,r.started_at,r.finished_at) END)",
+                    "AVG(IF(valid AND repair_minutes > 0,repair_minutes,NULL))",
+                    "COUNT(IF(valid AND repair_minutes > 0,repair_minutes,NULL))",
+                    "AVG(IF(valid AND wait_minutes > 0,wait_minutes,NULL))",
+                    "COUNT(IF(valid AND wait_minutes > 0,wait_minutes,NULL))",
+                    "AVG(IF(valid,response_minutes,NULL))", "AVG(IF(valid AND finished,cycle_minutes,NULL))",
                     "MAX(prev.ended_at)", "prev.id < w.id", "w.ended_at >= w.started_at",
                     "FLOOR(SUM(GREATEST(0,TIMESTAMPDIFF(SECOND", "o.assignee_id = :self");
             verify(jdbc).query(contains("WHERE " + metric.condition()), any(SqlParameterSource.class),

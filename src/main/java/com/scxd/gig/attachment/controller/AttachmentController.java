@@ -4,6 +4,7 @@ import com.scxd.gig.application.response.Response;
 import com.scxd.gig.attachment.command.AttachmentUploadCommand;
 import com.scxd.gig.attachment.dto.AttachmentContent;
 import com.scxd.gig.attachment.dto.AttachmentDTO;
+import com.scxd.gig.attachment.service.AttachmentPreviewService;
 import com.scxd.gig.attachment.service.AttachmentService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -26,6 +27,7 @@ import org.springframework.util.StringUtils;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 附件与照片接口。
@@ -38,6 +40,7 @@ import java.util.List;
 public class AttachmentController {
 
     private final AttachmentService attachmentService;
+    private final AttachmentPreviewService previewService;
 
     @Operation(summary = "上传附件", description = "上传成功且服务器确认后才算有效凭证；补拍必须关联原照并填写原因")
     @PostMapping(value = "/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -73,11 +76,18 @@ public class AttachmentController {
         return Response.success(attachmentService.downloadUrl(attachmentNo));
     }
 
-    @Operation(summary = "下载附件内容", description = "鉴权后直连读取原图或水印图")
+    @Operation(summary = "读取附件内容", description = "默认读取原凭证。preview=true 获取缩略图，同时指定 large=true 获取放大预览")
     @GetMapping("/{attachmentNo}/content")
-    public ResponseEntity<InputStreamResource> content(@PathVariable String attachmentNo) {
-        AttachmentContent content = attachmentService.content(attachmentNo);
+    public ResponseEntity<InputStreamResource> content(@PathVariable String attachmentNo,
+                                                       @RequestParam(defaultValue = "false") boolean preview,
+                                                       @RequestParam(defaultValue = "false") boolean large) {
+        long start = System.nanoTime();
+        AttachmentContent content = preview ? previewService.preview(attachmentNo, large)
+                : attachmentService.content(attachmentNo);
         HttpHeaders headers = new HttpHeaders();
+        // 浏览器可分辨响应准备与网络传输时间。原图为流式响应，这里只计到打开对象流。
+        headers.set("Server-Timing", "prepare;dur=" + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start));
+        headers.setCacheControl("private, no-store");
         headers.setContentType(StringUtils.hasText(content.contentType())
                 ? MediaType.parseMediaType(content.contentType())
                 : MediaType.APPLICATION_OCTET_STREAM);

@@ -3,7 +3,6 @@ package com.scxd.gig.app.ui.debug
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.scxd.gig.app.core.constant.Perm
-import com.scxd.gig.app.core.constant.Roles
 import com.scxd.gig.app.core.session.SessionStore
 import com.scxd.gig.app.core.util.PendingRequestIds
 import com.scxd.gig.app.data.model.DebugCreateRequest
@@ -27,14 +26,19 @@ enum class DebugPreparationItem(val label: String, val missingItem: String = lab
     MACHINE_READY("机台可作业", "机台可作业条件"),
     TOOLS("刀具"),
     FIXTURES("夹具"),
-    OTHER("其他物品", "其他调试物品")
+    OTHER("其他物品", "其他调试物品");
+
+    companion object {
+        /** 其他物品按本单实际需要确认，不勾选时不作为缺项。 */
+        val required = listOf(MACHINE_CLEANED, MACHINE_READY, TOOLS, FIXTURES)
+    }
 }
 
 enum class DebugDispatchMode(val label: String) {
     DESIGNATED("指定调试员"), RANDOM("随机派单")
 }
 
-/** 根据五项准备结果，保存待准备或一次性创建并派发。 */
+/** 根据必备条件确认结果，保存待准备或一次性创建并派发。 */
 class DebugCreateViewModel(
     private val debugRepository: DebugRepository,
     private val catalogRepository: CatalogRepository,
@@ -72,15 +76,15 @@ class DebugCreateViewModel(
         val availableProcesses: List<ProcessDto>
             get() {
                 val linkedIds = products.firstOrNull { it.id == productId }?.processIds.orEmpty()
-                if (!allReady && linkedIds.isEmpty()) return processes
+                if (!requiredReady && linkedIds.isEmpty()) return processes
                 return processes.filter { it.id in linkedIds }
             }
 
         val missingItems: List<String>
-            get() = DebugPreparationItem.entries.filterNot { it in readyItems }.map { it.missingItem }
+            get() = DebugPreparationItem.required.filterNot { it in readyItems }.map { it.missingItem }
 
-        val allReady: Boolean
-            get() = readyItems.size == DebugPreparationItem.entries.size
+        val requiredReady: Boolean
+            get() = readyItems.containsAll(DebugPreparationItem.required)
 
         val canSubmit: Boolean
             get() {
@@ -88,7 +92,7 @@ class DebugCreateViewModel(
                     productId == null || processId == null
                 ) return false
 
-                if (!allReady) return preparationDescription.isNotBlank()
+                if (!requiredReady) return preparationDescription.isNotBlank()
                 if (!canDispatch || availableProcesses.none { it.id == processId }) {
                     return false
                 }
@@ -154,10 +158,7 @@ class DebugCreateViewModel(
         viewModelScope.launch {
             debugRepository.candidates().fold(
                 onSuccess = { accounts ->
-                    val candidates = accounts.filter {
-                        it.id != null && it.enabled == true && it.factoryId == user.factoryId &&
-                            it.workshopId == user.workshopId && Roles.DEBUGGER in it.roles
-                    }
+                    val candidates = accounts.debugCandidates(user)
                     _state.update { it.copy(loadingCandidates = false, candidatesLoaded = true, candidates = candidates) }
                 },
                 onFailure = { error ->
@@ -184,14 +185,14 @@ class DebugCreateViewModel(
     fun onPreparationChange(item: DebugPreparationItem, ready: Boolean) {
         _state.update {
             val next = it.copy(readyItems = if (ready) it.readyItems + item else it.readyItems - item)
-            if (next.allReady && next.availableProcesses.none { process -> process.id == next.processId }) {
+            if (next.requiredReady && next.availableProcesses.none { process -> process.id == next.processId }) {
                 next.copy(processId = null)
             } else {
                 next
             }
         }
         val current = _state.value
-        if (current.allReady && current.canDispatch && !current.candidatesLoaded && current.candidatesError == null) {
+        if (current.requiredReady && current.canDispatch && !current.candidatesLoaded && current.candidatesError == null) {
             loadCandidates()
         }
     }
@@ -207,9 +208,10 @@ class DebugCreateViewModel(
 
     fun onRemarkChange(value: String) = _state.update { it.copy(remark = value) }
 
-    fun submit() {
+    /** 点击后再次核对准备状态，避免界面刷新前把保存待准备误操作成直接派发。 */
+    fun submit(dispatch: Boolean) {
         val current = _state.value
-        if (!current.canSubmit) return
+        if (dispatch != current.requiredReady || !current.canSubmit) return
         val machineId = current.machineId ?: return
         val productId = current.productId ?: return
         val processId = current.processId ?: return
@@ -219,7 +221,7 @@ class DebugCreateViewModel(
         _state.update { it.copy(submitting = true, message = null) }
 
         viewModelScope.launch {
-            val response = if (current.allReady) {
+            val response = if (dispatch) {
                 val mode = current.dispatchMode
                 val request = DebugDispatchRequest(
                     requestId = "",
@@ -229,6 +231,7 @@ class DebugCreateViewModel(
                     programDescription = programDescription,
                     expectedAt = current.expectedAt,
                     remark = remark,
+                    preparationDescription = preparationDescription.ifBlank { null },
                     machineCleaned = DebugPreparationItem.MACHINE_CLEANED in current.readyItems,
                     machineReady = DebugPreparationItem.MACHINE_READY in current.readyItems,
                     toolsReady = DebugPreparationItem.TOOLS in current.readyItems,
@@ -264,7 +267,7 @@ class DebugCreateViewModel(
                             it.copy(
                                 submitting = false,
                                 createdOrderNo = orderNo,
-                                message = if (current.allReady) "已派发调试单，等待调试员接单" else "已保存调试单，等待准备",
+                                message = if (dispatch) "已派发调试单，等待调试员接单" else "已保存调试单，等待准备",
                                 messageTone = Tone.SUCCESS
                             )
                         }

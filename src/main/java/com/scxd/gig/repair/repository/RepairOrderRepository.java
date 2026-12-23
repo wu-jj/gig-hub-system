@@ -7,6 +7,7 @@ import com.scxd.gig.repair.entity.RepairOrder;
 import com.scxd.gig.repair.enums.RepairObjectType;
 import com.scxd.gig.repair.enums.RepairOrderStatus;
 import com.scxd.gig.repair.enums.RepairUrgency;
+import com.scxd.gig.util.SpecificationUtil;
 import jakarta.persistence.LockModeType;
 import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.CriteriaQuery;
@@ -21,6 +22,8 @@ import org.springframework.data.repository.query.Param;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.Set;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -32,6 +35,27 @@ import java.util.Optional;
 public interface RepairOrderRepository extends JpaRepository<RepairOrder, Long>, JpaSpecificationExecutor<RepairOrder> {
 
     Optional<RepairOrder> findByRepairNo(String repairNo);
+
+    /** 主任待确认卡片只读本人所在车间、尚未升级的在办验收单。 */
+    interface ConfirmationDate {
+        String getRepairNo();
+        LocalDateTime getDispatchedAt();
+    }
+
+    @Query("""
+            select o.repairNo as repairNo, o.dispatchedAt as dispatchedAt
+            from RepairOrder o
+            where o.factoryId = :factory and o.workshopId = :workshop
+              and o.currentHandlerId = :owner and coalesce(o.escalationLevel, 0) = 0
+              and o.status = com.scxd.gig.repair.enums.RepairOrderStatus.WAIT_CONFIRM
+              and o.repairNo in :numbers
+            """)
+    List<ConfirmationDate> findConfirmationDates(@Param("factory") Long factory, @Param("workshop") Long workshop,
+                                                 @Param("owner") Long owner, @Param("numbers") Set<String> numbers);
+
+    /** 上传预检只读车间编号，避免在取得主单锁前把旧的派工状态放入持久化上下文。 */
+    @Query("select o.workshopId from RepairOrder o where o.repairNo = :repairNo")
+    Optional<Long> findWorkshopIdByRepairNo(@Param("repairNo") String repairNo);
 
     /** 同一工单的改派、协作审批、验收和定时交接按主单串行，再校验客户端业务版本。 */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
@@ -89,13 +113,8 @@ public interface RepairOrderRepository extends JpaRepository<RepairOrder, Long>,
                 if (StringUtils.hasText(command.urgency())) {
                     predicates.add(builder.equal(root.get("urgency"), RepairUrgency.of(command.urgency())));
                 }
-                if (StringUtils.hasText(command.keyword())) {
-                    String keyword = "%" + command.keyword().trim() + "%";
-                    predicates.add(builder.or(
-                            builder.like(root.get("repairNo"), keyword),
-                            builder.like(root.get("machineCode"), keyword),
-                            builder.like(root.get("objectName"), keyword)));
-                }
+                SpecificationUtil.addKeywordPredicate(predicates, builder, root, command.keyword(),
+                        "repairNo", "machineCode", "objectCode", "objectName", "faultDescription");
                 addDateRange(predicates, builder, root, "dispatchedAt",
                         command.dispatchedFrom(), command.dispatchedTo());
             }

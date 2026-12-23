@@ -8,7 +8,7 @@ import lombok.Getter;
 import lombok.Setter;
 
 /**
- * 单号序列。全局编号保存已分配的最大数值，日期编号沿用原来的 Redis 故障兜底。
+ * 单号序列。工单和全局编号保存已分配的最大数值，采购版本沿用 Redis 故障兜底。
  */
 @Getter
 @Setter

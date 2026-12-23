@@ -11,9 +11,11 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.LongSupplier;
 
 /**
  * 持久化发号服务。每次只锁一个序列，独立提交后立即释放。
@@ -25,7 +27,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public class DatabaseSequenceService {
 
     /**
-     * 与旧服务共用同一把 Redis 计数器。一次脚本内补齐数据库下限、清除历史过期时间并递增。
+     * 与旧服务共用同一把 Redis 计数器。一次脚本内补齐数据库下限、递增并设置有效期。
      * 使用十进制字符串比较和返回值，避免 Lua 浮点数损失大整数精度。
      */
     private static final DefaultRedisScript<String> RESERVE = new DefaultRedisScript<>("""
@@ -36,63 +38,80 @@ public class DatabaseSequenceService {
                     return 'missing'
                 end
                 redis.call('SET', KEYS[1], floor)
-            else
-                redis.call('PERSIST', KEYS[1])
             end
             redis.call('INCR', KEYS[1])
+            if ARGV[3] == '0' then
+                redis.call('PERSIST', KEYS[1])
+            else
+                redis.call('EXPIRE', KEYS[1], ARGV[3])
+            end
             return redis.call('GET', KEYS[1])
             """, String.class);
 
     private final BizSequenceRepository bizSequenceRepository;
     private final EntityManager entityManager;
     private final StringRedisTemplate redisTemplate;
-    private final Set<GlobalSequence> offline = ConcurrentHashMap.newKeySet();
+    private final Set<String> offline = ConcurrentHashMap.newKeySet();
 
     /** 首次使用或旧版 Redis 计数丢失才核对业务表，平时只访问序列表和同名 Redis 键。 */
     @Transactional(propagation = Propagation.REQUIRES_NEW, isolation = Isolation.READ_COMMITTED)
     public long nextGlobal(GlobalSequence series, boolean initialize) {
-        String name = series.name();
+        return nextPersistent(series.name(), initialize, () -> historicalMaximum(series), 0);
+    }
+
+    /** 调试与维修锁定同一日序列，首次发号同时核对两条业务线和旧版 Redis 计数。 */
+    @Transactional(propagation = Propagation.REQUIRES_NEW, isolation = Isolation.READ_COMMITTED)
+    public long nextOrder(String day, boolean initialize) {
+        return nextPersistent("ORDER:" + day, initialize,
+                () -> bizSequenceRepository.maximumOrderNumber("WO-" + day + "-%").longValueExact(),
+                Duration.ofDays(2).toSeconds());
+    }
+
+    private long nextPersistent(String name, boolean initialize, LongSupplier maximum, long ttlSeconds) {
         bizSequenceRepository.ensureRow(name);
         BizSequence sequence = bizSequenceRepository.findForUpdate(name).orElseThrow();
         long floor = sequence.getCurrentValue();
-        if (initialize) floor = historicalMaximum(series, floor);
+        boolean checked = initialize || floor == 0;
+        if (checked) floor = Math.max(floor, maximum.getAsLong());
         List<String> key = List.of(SequenceService.KEY_PREFIX + name);
-        String result = reserve(key, floor, initialize);
+        String result = reserve(key, floor, checked, ttlSeconds);
         if ("missing".equals(result)) {
             // 老实例可能在上次持久化后单独发过号，计数器丢失时重新核对这些已提交记录。
-            floor = historicalMaximum(series, floor);
-            result = reserve(key, floor, true);
+            floor = Math.max(floor, maximum.getAsLong());
+            checked = true;
+            result = reserve(key, floor, true, ttlSeconds);
         }
         if (result == null) {
             // 首次断线也核对一次旧服务在 Redis 中领先的编号，同一段故障期间不重复扫表。
-            if (!initialize && !offline.contains(series)) floor = historicalMaximum(series, floor);
-            offline.add(series);
+            if (!checked && !offline.contains(name)) floor = Math.max(floor, maximum.getAsLong());
+            offline.add(name);
         } else {
-            offline.remove(series);
+            offline.remove(name);
         }
         long next = result == null ? Math.incrementExact(floor) : Long.parseLong(result);
         if (next <= floor) {
-            throw new IllegalStateException("全局序列未正确递增：" + name);
+            throw new IllegalStateException("持久序列未正确递增：" + name);
         }
         sequence.setCurrentValue(next);
         return next;
     }
 
-    private long historicalMaximum(GlobalSequence series, long floor) {
+    private long historicalMaximum(GlobalSequence series) {
         Object maximum = entityManager.createNativeQuery(series.maximumSql()).getSingleResult();
-        return Math.max(floor, new BigDecimal(maximum.toString()).longValueExact());
+        return new BigDecimal(maximum.toString()).longValueExact();
     }
 
-    private String reserve(List<String> key, long floor, boolean checked) {
+    private String reserve(List<String> key, long floor, boolean checked, long ttlSeconds) {
         try {
-            return redisTemplate.execute(RESERVE, key, Long.toString(floor), checked ? "reserve" : "check");
+            return redisTemplate.execute(RESERVE, key, Long.toString(floor), checked ? "reserve" : "check",
+                    Long.toString(ttlSeconds));
         } catch (RuntimeException ex) {
-            log.warn("全局编号 Redis 不可用，改用持久序列，key={}，原因={}", key.get(0), ex.getClass().getSimpleName());
+            log.warn("Redis 不可用，改用持久序列，key={}，原因={}", key.get(0), ex.getClass().getSimpleName());
             return null;
         }
     }
 
-    /** 仅用于按日序列的原有兜底逻辑。 */
+    /** 仅用于采购版本的原有兜底逻辑。 */
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public long next(String name) {
         BizSequence sequence = bizSequenceRepository.findForUpdate(name).orElseGet(() -> {

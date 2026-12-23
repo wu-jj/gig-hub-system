@@ -3,7 +3,6 @@ package com.scxd.gig.repair.access;
 import com.scxd.gig.attachment.access.BizOrderScopeResolver;
 import com.scxd.gig.attachment.enums.AttachmentBizType;
 import com.scxd.gig.exception.ServiceException;
-import com.scxd.gig.repair.entity.RepairOrder;
 import com.scxd.gig.repair.repository.RepairOrderRepository;
 import com.scxd.gig.security.authorization.OperatorContext;
 import lombok.RequiredArgsConstructor;
@@ -42,8 +41,7 @@ public class RepairOrderScopeResolver implements BizOrderScopeResolver {
         if (!StringUtils.hasText(bizNo)) {
             throw new ServiceException("业务单号不能为空");
         }
-        RepairOrder order = repairOrderRepository.findByRepairNo(bizNo.trim())
+        return repairOrderRepository.findWorkshopIdByRepairNo(bizNo.trim())
                 .orElseThrow(() -> new ServiceException("维修单不存在"));
-        return order.getWorkshopId();
     }
 }

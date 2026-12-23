@@ -34,6 +34,7 @@ import com.scxd.gig.app.core.util.TimeUtil
 import com.scxd.gig.app.data.model.DebugQueryBody
 import com.scxd.gig.app.data.model.PageResult
 import com.scxd.gig.app.data.model.PurchaseQueryBody
+import com.scxd.gig.app.data.model.TodoDto
 import com.scxd.gig.app.data.model.TodoQueryBody
 import com.scxd.gig.app.core.constant.Labels
 import com.scxd.gig.app.data.model.UserVo
@@ -56,7 +57,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-/** 三类卡片的日期基准取自各自来源，维修流程以分派到本人的待办生成时间为准。 */
+/** 三类卡片的日期基准取自各自来源，维修验收使用获授权的报修时间，协调和升级保留待办生成时间。 */
 enum class DirectorTaskGroup(
     val label: String, val bizType: String, val permission: Long, val basis: String, val emptyHint: String
 ) {
@@ -64,15 +65,26 @@ enum class DirectorTaskGroup(
         "暂无待准备\n保存待准备或调试员现场反馈后会出现在这里。"),
     PURCHASE_APPROVAL("待审批采购", "PURCHASE", Perm.PURCHASE_QUERY, "申请日期",
         "暂无待审批采购\n维修员提交采购申请后会出现在这里。"),
-    REPAIR_WORKFLOW("待确认维修 / 协调", "REPAIR", Perm.TODO_QUERY, "待办日期",
+    REPAIR_WORKFLOW("待确认维修 / 协调", "REPAIR", Perm.TODO_QUERY, "报修日或待办生成日",
         "暂无维修待办\n到场验收、交接和协作等任务会出现在这里。")
 }
 
 /** 从原列表保留卡片所需字段，避免逐单请求详情。 */
 data class DirectorTaskRow(
     val number: String, val description: String?, val date: String?, val todoNo: String? = null,
-    val preparation: WorkbenchOrderDto? = null, val workshopId: Long? = null, val purchase: PurchaseOrderDto? = null
+    val preparation: WorkbenchOrderDto? = null, val workshopId: Long? = null, val purchase: PurchaseOrderDto? = null,
+    val repairDateBasis: String? = null
 )
+
+/** 旧服务和升级任务没有报修时间，明确标注实际分组依据。 */
+internal fun TodoDto.directorRepairTask(): DirectorTaskRow {
+    val reported = repairDispatchedAt?.takeIf {
+        type == "REPAIR_CONFIRM" && bizType == "REPAIR" && status == "PENDING" &&
+            closedAt.isNullOrBlank() && TimeUtil.parse(it) != null
+    }
+    return DirectorTaskRow(requireNotNull(bizNo), Labels.todoType(type), reported ?: createdAt, todoNo,
+        repairDateBasis = if (reported != null) "报修日期" else "待办生成日期")
+}
 
 /** 各分类独立刷新和分页，一类读取失败不阻断其他已授权分类。 */
 class DirectorTasksViewModel(
@@ -136,11 +148,7 @@ class DirectorTasksViewModel(
             DirectorTaskGroup.REPAIR_WORKFLOW ->
                 notificationRepository.todos(TodoQueryBody(status = "PENDING", bizType = "REPAIR"), page, size)
                     .mapCatching { result ->
-                        result.asTasks { row ->
-                            DirectorTaskRow(
-                                requireNotNull(row.bizNo), Labels.todoType(row.type), row.createdAt, row.todoNo
-                            )
-                        }
+                        result.asTasks { row -> row.directorRepairTask() }
                     }
         }
     }
@@ -189,7 +197,8 @@ fun DirectorTasksScreen(
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(group.label, style = MaterialTheme.typography.titleSmall)
                         val unit = if (group == DirectorTaskGroup.REPAIR_WORKFLOW) "项" else "单"
-                        Text("按${group.basis}" + (count?.let { " · $it $unit" } ?: ""),
+                        val basis = groupState?.items?.mapNotNull { it.repairDateBasis }?.distinct()?.singleOrNull() ?: group.basis
+                        Text("按$basis" + (count?.let { " · $it $unit" } ?: ""),
                             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
@@ -200,7 +209,8 @@ fun DirectorTasksScreen(
                     else -> {
                         dateGroups(
                             groupState, toggled, { toggled = it },
-                            group = { ListDateGroup(group.basis, TimeUtil.parse(it.date)?.toLocalDate()?.toString()) },
+                            group = { ListDateGroup(it.repairDateBasis ?: group.basis, TimeUtil.parse(it.date)?.toLocalDate()?.toString()) },
+                            unit = if (group == DirectorTaskGroup.REPAIR_WORKFLOW) "项" else "单",
                             key = { "${group.name}-${it.todoNo ?: it.number}" }
                         ) { row ->
                             val open = { onOpen(group.bizType, row.number) }
@@ -208,7 +218,7 @@ fun DirectorTasksScreen(
                                 row.preparation != null -> WorkbenchOrderCard(row.preparation, location.workshopLabel(row.workshopId), open)
                                 row.purchase != null -> PurchaseOrderCard(row.purchase, open)
                                 else -> TaskRow(row.description ?: "维修待办",
-                                    "${row.number} · 生成 ${TimeUtil.display(row.date)}", open)
+                                    "${row.number} · ${row.repairDateBasis} ${TimeUtil.display(row.date)}", open)
                             }
                         }
                         item {

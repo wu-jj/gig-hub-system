@@ -42,6 +42,8 @@ import com.scxd.gig.app.core.util.snapshotDisplayName
 import com.scxd.gig.app.data.local.PendingPhotoEntity
 import com.scxd.gig.app.data.model.AttachmentDto
 import com.scxd.gig.app.data.repository.AttachmentRepository
+import com.scxd.gig.app.data.repository.PhotoRetry
+import com.scxd.gig.app.data.repository.retryMode
 
 /** 附件按阶段与轮次分组后的结果。 */
 data class AttachmentStageGroup(
@@ -238,7 +240,8 @@ fun PendingPhotoCard(
         bitmap = repository.loadLocalBitmap(record, 480)
     }
 
-    val rejected = record.syncStatus == PendingPhotoEntity.STATUS_REJECTED
+    val retryMode = record.retryMode
+    val rejected = retryMode == PhotoRetry.REJECTED
 
     SectionCard {
         Row(verticalAlignment = Alignment.Top) {
@@ -277,7 +280,11 @@ fun PendingPhotoCard(
                         style = MaterialTheme.typography.titleSmall
                     )
                     StatusChip(
-                        text = if (rejected) "服务端已拒绝" else "待同步",
+                        text = when (retryMode) {
+                            PhotoRetry.AUTOMATIC -> "待同步"
+                            PhotoRetry.MANUAL -> "需手动重试"
+                            PhotoRetry.REJECTED -> "服务端已拒绝"
+                        },
                         tone = if (rejected) Tone.DANGER else Tone.WARNING
                     )
                 }
@@ -304,7 +311,7 @@ fun PendingPhotoCard(
                 Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (!rejected) {
-                        TextButton(onClick = onRetry, enabled = enabled) { Text("重试") }
+                        TextButton(onClick = onRetry, enabled = enabled) { Text("重试上传") }
                     }
                     TextButton(onClick = onDiscard, enabled = enabled) { Text("放弃") }
                 }

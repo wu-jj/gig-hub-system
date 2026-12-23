@@ -5,6 +5,7 @@ import com.scxd.gig.audit.command.AuditCommand;
 import com.scxd.gig.audit.command.query.AuditQueryCommand;
 import com.scxd.gig.audit.dto.AuditDTO;
 import com.scxd.gig.audit.entity.BizEvent;
+import com.scxd.gig.audit.enums.AuditBusinessType;
 import com.scxd.gig.audit.repository.BizEventRepository;
 import com.scxd.gig.exception.ServiceException;
 import com.scxd.gig.security.authorization.CurrentOperatorService;
@@ -13,6 +14,7 @@ import com.scxd.gig.sequence.SequenceService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
@@ -60,15 +62,27 @@ public class AuditService {
         return bizEventRepository.save(event);
     }
 
+    /** 一次性动作在持有主单写锁的事务中判重，不能使用普通快照查询。 */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean hasActionForUpdate(AuditBusinessType type, String businessNo, String action) {
+        return bizEventRepository.findFirstByBusinessTypeAndBusinessNoAndAction(type, businessNo, action).isPresent();
+    }
+
     /**
-     * 取某个业务单号的完整过程链，按业务生效时间升序。
+     * 详情服务先校验主单的车间和人员权限，再传入主单类型及库内单号。
+     * 单号仅在各自主表内唯一，调试单还包含同一主单的准备与检验事件。
      */
     @Transactional(readOnly = true)
-    public List<AuditDTO> trace(String businessNo) {
-        if (!StringUtils.hasText(businessNo)) {
-            throw new ServiceException("业务单号不能为空");
+    public List<AuditDTO> trace(AuditBusinessType orderType, String businessNo) {
+        if (orderType == null || !StringUtils.hasText(businessNo)) {
+            throw new ServiceException("主单类型和业务单号不能为空");
         }
-        return bizEventRepository.findByBusinessNoOrderByOccurredAtAscIdAsc(businessNo).stream()
+        List<AuditBusinessType> types = switch (orderType) {
+            case DEBUG -> List.of(AuditBusinessType.DEBUG, AuditBusinessType.PREP, AuditBusinessType.INSPECTION);
+            case REPAIR, PURCHASE -> List.of(orderType);
+            default -> throw new ServiceException("不支持的主单类型");
+        };
+        return bizEventRepository.findByBusinessNoAndBusinessTypeInOrderByOccurredAtAscIdAsc(businessNo, types).stream()
                 .map(AuditDTO::of)
                 .toList();
     }

@@ -74,36 +74,45 @@ internal data class PurchaseActions(
     val arrivedPhoto: Boolean = false
 )
 
-/**
- * 可执行动作。
- *
- * 采购单没有"当前轮次"这一层，轮次只挂在维修单上；因此这里不判断轮次，
- * 只按采购子状态与身份给入口，轮次是否匹配由服务端在申请与重提时判定。
- */
+/** 只认本版已同步的到货原照，申请佐证、旧版或本地待传照片均不能解锁到货。 */
+private fun PurchaseOrderDetailDto.hasArrivalPhoto(): Boolean {
+    val current = order ?: return false
+    if (current.purchaseNo.isNullOrBlank() || current.version == null) return false
+    return attachments.any { photo ->
+        photo.stage == STAGE_ARRIVED && photo.syncStatus == "CONFIRMED" &&
+            photo.bizNo == current.purchaseNo && photo.purchaseVersion == current.version
+    }
+}
+
+/** 采购管理动作同时核对服务端授权和当前身份。领用、重提随当前主修人变更。 */
 internal fun computeActions(detail: PurchaseOrderDetailDto, user: UserVo?): PurchaseActions {
     val order = detail.order ?: return PurchaseActions()
+    // 管理员兼任业务角色时保留服务端的跨车间范围，业务角色和动作权限仍须分别校验。
+    if (user?.userId == null || (!user.hasRole(Roles.ADMIN) &&
+            (user.workshopId == null || user.workshopId != order.workshopId))) return PurchaseActions()
     // 历史版本允许查阅审批和凭证，不能用旧的驳回结果再次发起重提。
     if (detail.versions.any { (it.version ?: 0) > (order.version ?: 0) }) return PurchaseActions()
     val status = order.status
-    val me = user?.userId
+    val me = user.userId
     // 交接尚未指定下一人时，责任人为空，不能回退到原申请人。
-    val isReceiver = me != null && order.currentReceiverId == me
-    val repairer = user?.hasRole(Roles.REPAIRER) == true
-    val supervisor = user?.hasRole(Roles.REPAIR_SUPERVISOR) == true
-    val approver = supervisor || user?.hasRole(Roles.WORKSHOP_DIRECTOR) == true
-    val hasPerm = { code: Long -> user?.hasPermission(code) == true }
+    val isReceiver = order.currentReceiverId == me
+    val repairer = user.hasRole(Roles.REPAIRER)
+    val supervisor = user.workshopId != null && user.hasRole(Roles.REPAIR_SUPERVISOR)
+    val approver = supervisor || (user.workshopId != null && user.hasRole(Roles.WORKSHOP_DIRECTOR))
+    val hasPerm = { code: Long -> user.hasPermission(code) }
     val canUpload = hasPerm(Perm.ATTACHMENT_UPLOAD)
-    val hasArrivedPhoto = detail.attachments.any { it.stage == STAGE_ARRIVED }
+    fun allowed(action: String) = detail.managementActions?.contains(action) ?: true
 
     return PurchaseActions(
-        approve = approver && hasPerm(Perm.PURCHASE_APPROVE) && status == "PENDING_APPROVAL",
-        procure = supervisor && hasPerm(Perm.PURCHASE_PROCURE) && status == "APPROVED",
-        // 到货动作要求先有到货凭证，这里没有凭证就不给按钮，避免用户白跑一次。
-        arrive = supervisor && hasPerm(Perm.PURCHASE_ARRIVE) && status == "PROCURING" && hasArrivedPhoto,
+        approve = approver && hasPerm(Perm.PURCHASE_APPROVE) && status == "PENDING_APPROVAL" && allowed("APPROVE"),
+        procure = supervisor && hasPerm(Perm.PURCHASE_PROCURE) && status == "APPROVED" && allowed("PROCURE"),
+        arrive = supervisor && hasPerm(Perm.PURCHASE_ARRIVE) && status == "PROCURING" &&
+            detail.hasArrivalPhoto() && allowed("ARRIVE"),
         receive = repairer && hasPerm(Perm.PURCHASE_RECEIVE) && status == "ARRIVED" && isReceiver,
         resubmit = repairer && hasPerm(Perm.PURCHASE_APPLY) && status == "REJECTED" && isReceiver,
         evidencePhoto = canUpload && status == "PENDING_APPROVAL" && isReceiver,
-        arrivedPhoto = supervisor && canUpload && status == "PROCURING" && hasPerm(Perm.PURCHASE_ARRIVE)
+        arrivedPhoto = supervisor && canUpload && status == "PROCURING" && hasPerm(Perm.PURCHASE_ARRIVE) &&
+            allowed("UPLOAD_ARRIVED")
     )
 }
 
@@ -129,7 +138,7 @@ fun PurchaseDetailScreen(
 
     var permissionDenied by remember { mutableStateOf(false) }
 
-    var showApprove by remember(order?.businessVersion, order?.currentReceiverId, detail?.versions) { mutableStateOf(false) }
+    var showReject by remember(order?.purchaseNo, order?.businessVersion, order?.currentReceiverId, detail?.versions) { mutableStateOf(false) }
     var showProcure by remember(order?.businessVersion, order?.currentReceiverId, detail?.versions) { mutableStateOf(false) }
     var showArrive by remember(order?.businessVersion, order?.currentReceiverId, detail?.versions) { mutableStateOf(false) }
     var showReceive by remember(order?.businessVersion, order?.currentReceiverId, detail?.versions) { mutableStateOf(false) }
@@ -188,7 +197,7 @@ fun PurchaseDetailScreen(
                 else -> {
                     val actions = computeActions(detail, state.user)
                     val purchaseNo = order.purchaseNo.orEmpty()
-                    val hasArrivedPhoto = detail.attachments.any { it.stage == STAGE_ARRIVED }
+                    val hasArrivedPhoto = detail.hasArrivalPhoto()
 
                     SectionCard {
                         Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -224,7 +233,7 @@ fun PurchaseDetailScreen(
                             ItemTableRow(listOf("物品名称", "规格型号", "数量", "用途"), header = true)
                             detail.items.forEach { item ->
                                 SectionDivider()
-                                ItemTableRow(listOf(item.name, item.specification, "${item.quantity ?: "—"}${item.unit.orEmpty()}", item.purpose))
+                                ItemTableRow(listOf(item.name, item.specification, "${displayPurchaseQuantity(item.quantity)}${item.unit.orEmpty()}", item.purpose))
                             }
                         }
                     }
@@ -333,7 +342,10 @@ fun PurchaseDetailScreen(
 
                     SectionCard(title = "操作") {
                         val buttons = buildList {
-                            if (actions.approve) add("审批" to { showApprove = true })
+                            if (actions.approve) {
+                                add("驳回" to { showReject = true })
+                                add("批准" to { viewModel.approve("APPROVED", null) })
+                            }
                             if (actions.procure) add("登记采购" to { showProcure = true })
                             if (actions.arrive) add("登记到货" to { showArrive = true })
                             if (actions.receive) add("确认领用" to { showReceive = true })
@@ -373,13 +385,18 @@ fun PurchaseDetailScreen(
         }
     }
 
-    if (showApprove && state.canAct) {
-        PurchaseApproveDialog(
-            onConfirm = { result, reason ->
-                showApprove = false
-                viewModel.approve(result, reason)
+    if (showReject && state.canAct && detail != null && computeActions(detail, state.user).approve) {
+        ReasonDialog(
+            title = "驳回采购申请",
+            label = "驳回原因",
+            hint = "驳回不会结束待料，当前领用责任人可修改后重提新版本。",
+            required = true,
+            confirmText = "确认驳回",
+            onConfirm = { reason ->
+                showReject = false
+                viewModel.approve("REJECTED", reason)
             },
-            onDismiss = { showApprove = false }
+            onDismiss = { showReject = false }
         )
     }
 
@@ -522,3 +539,7 @@ private fun EventBlock(event: AuditDto) {
         LabeledValue("明细", event.detail)
     }
 }
+
+/** 与列表摘要一致，仅去掉小数末尾的零，保留历史用量的精度。 */
+internal fun displayPurchaseQuantity(quantity: String?): String =
+    quantity?.toBigDecimalOrNull()?.stripTrailingZeros()?.toPlainString() ?: quantity?.takeIf { it.isNotBlank() } ?: "—"

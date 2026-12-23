@@ -21,7 +21,7 @@ public class AppDebugDispatchController {
     private final DebugOrderService debugOrderService;
 
     @PostMapping("/dispatch")
-    @Operation(summary = "确认五项准备并派发调试新单")
+    @Operation(summary = "确认四项必备条件并派发调试新单，其他物品选填")
     public Response<DebugActionResult> dispatch(@Valid @RequestBody AppDebugDispatchRequest request) {
         return Response.success(debugOrderService.createReady(request.toReadyOrder()));
     }

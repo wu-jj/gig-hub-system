@@ -11,6 +11,7 @@ import com.scxd.gig.app.data.model.RepairOrderDto
 import com.scxd.gig.app.data.model.RepairShiftDto
 import com.scxd.gig.app.data.model.RepairWaitRecordDto
 import com.scxd.gig.app.data.model.RepairWorkflowRequest
+import com.scxd.gig.app.data.model.UserAccountDto
 import com.scxd.gig.app.data.model.UserVo
 import com.scxd.gig.app.ui.home.WorkbenchOrderType
 import com.scxd.gig.app.ui.home.WorkbenchStatus
@@ -26,13 +27,73 @@ import java.time.LocalDateTime
 
 /** 维修流转的端侧契约。权限、计时和版本冲突的最终裁决由服务端测试覆盖。 */
 class RepairWorkflowTest {
-    private val worker = UserVo(userId = 5L, permissionCodes = listOf(Perm.REPAIR_ACCEPT, Perm.ATTACHMENT_UPLOAD))
+    @Test
+    fun `报修默认指定维修员，仅主动选择随机派工后可不选人`() {
+        val user = UserVo(factoryId = 1, workshopId = 8)
+        val worker = UserAccountDto(id = 5, factoryId = 1, workshopId = 8, enabled = true, roles = listOf(Roles.REPAIRER))
+        val candidates = listOf(worker, worker.copy(id = 6, enabled = false), worker.copy(id = 7, workshopId = 9),
+            worker.copy(id = 8, factoryId = 2), worker.copy(id = 9, roles = listOf(Roles.DEBUGGER))).repairCandidates(user)
+        assertEquals(listOf(worker), candidates)
+        val form = RepairCreateViewModel.UiState(loading = false, machineId = 1L, faultDescription = "主轴异响",
+            candidates = candidates, candidatesLoaded = true)
+        assertEquals("DESIGNATED", form.assignType)
+        assertFalse(form.canSubmit)
+        assertTrue(form.copy(assigneeId = 5L).canSubmit)
+        assertFalse(form.copy(assigneeId = 6L).canSubmit)
+        assertFalse(form.copy(assigneeId = 5L, createdRepairNo = "R1").canSubmit)
+        assertFalse(form.copy(assignType = "UNKNOWN").canSubmit)
+        val random = form.copy(assignType = "RANDOM")
+        assertTrue(random.canSubmit)
+        assertFalse(random.copy(candidates = emptyList()).canSubmit)
+        assertFalse(random.copy(faultDescription = "  ").canSubmit)
+        assertFalse(random.copy(machineId = null).canSubmit)
+    }
+
+    private val worker = UserVo(userId = 5L, workshopId = 8L, roles = listOf(Roles.REPAIRER),
+        permissionCodes = listOf(Perm.REPAIR_ACCEPT, Perm.ATTACHMENT_UPLOAD))
+    private val main = RepairAssignmentDto(
+        id = 9, assignmentNo = 3, roundNo = 2, employeeId = 5, participantRole = "MAIN",
+        receiptStatus = "ACCEPTED", status = "ACTIVE"
+    )
     private val detail = RepairOrderDetailDto(
-        order = RepairOrderDto(assigneeId = 5L, currentRoundNo = 2, status = "REPAIRING", businessVersion = 6)
+        order = RepairOrderDto(workshopId = 8L, assigneeId = 5L, currentRoundNo = 2, currentAssignmentId = main.id,
+            status = "REPAIRING", businessVersion = 6),
+        assignments = listOf(main)
     )
 
     @Test
-    fun `本人接单与开工分开且回执不需要填写原因`() {
+    fun `旧服务未返回派工序号时仍能打开详情并提示刷新而不拍无批次照片`() {
+        val old = Json.decodeFromString<RepairOrderDetailDto>(
+            """{"order":{"currentAssignmentId":9,"assigneeId":5,"currentRoundNo":2,"status":"ACCEPTED"},
+                "assignments":[{"id":9,"participantRole":"MAIN","employeeId":5,
+                "status":"ACTIVE","receiptStatus":"ACCEPTED"}],"availableActions":["START"]}"""
+        )
+        for (snapshot in listOf(old, old.copy(assignments = emptyList()))) {
+            val actions = repairActions(snapshot, worker)
+            assertTrue(actions.missingPhotoAssignment)
+            assertFalse(actions.arrivalPhoto)
+            assertFalse(actions.completionPhoto)
+        }
+    }
+
+    @Test
+    fun `同轮再次接手只允许补拍新批次原照，其他人和协作批次不影响单次主修旧照`() {
+        val legacy = AttachmentDto(roundNo = 2, stage = STAGE_ARRIVAL, uploaderId = 5L)
+        val current = legacy.copy(dispatchNo = 3)
+        val first = detail.copy(
+            attachments = listOf(legacy, legacy.copy(dispatchNo = 1), current),
+            assignments = listOf(main, main.copy(id = 7, employeeId = 6, assignmentNo = 1, status = "ENDED"),
+                main.copy(id = 8, participantRole = "HELPER", assignmentNo = 2, status = "ENDED"))
+        )
+        assertEquals(listOf(legacy, current), repairActions(first, worker).originals)
+        val again = first.copy(assignments = first.assignments.map {
+            if (it.assignmentNo == 1) it.copy(employeeId = 5) else it
+        })
+        assertEquals(listOf(current), repairActions(again, worker).originals)
+    }
+
+    @Test
+    fun `确认接单后直接拍到岗照并保留拒接与交接`() {
         val inbox = detail.copy(
             order = detail.order!!.copy(status = "WAIT_ACCEPT"),
             availableActions = listOf("DECLINE", "ACCEPT", "UNKNOWN")
@@ -45,9 +106,34 @@ class RepairWorkflowTest {
             order = detail.order.copy(status = "ACCEPTED"),
             availableActions = listOf("START", "DECLINE", "HANDOVER")
         )
-        assertTrue(repairActions(accepted, worker).actions.all { state.isDirect(it) })
-        assertFalse(repairActions(accepted, worker).arrivalPhoto)
+        val acceptedActions = repairActions(accepted, worker)
+        assertEquals(listOf(RepairAction.DECLINE, RepairAction.HANDOVER), acceptedActions.actions)
+        assertTrue(acceptedActions.arrivalPhoto)
+        assertFalse(acceptedActions.completionPhoto)
+        assertFalse(acceptedActions.applyPurchase)
+        assertFalse(repairActions(accepted.copy(availableActions = emptyList()), worker).arrivalPhoto)
+        assertFalse(repairActions(accepted, worker.copy(permissionCodes = emptyList())).arrivalPhoto)
+        assertFalse(repairActions(accepted, worker.copy(userId = 6L)).arrivalPhoto)
+        assertFalse(repairActions(accepted, worker.copy(workshopId = 9L)).arrivalPhoto)
+        assertFalse(repairActions(accepted, worker.copy(roles = emptyList())).arrivalPhoto)
         assertEquals("已接单", Labels.repairStatus("ACCEPTED"))
+    }
+
+    @Test
+    fun `返工与同轮改派直接拍到岗照，代记后无照片仍不能完工`() {
+        val oldArrival = AttachmentDto(roundNo = 2, stage = STAGE_ARRIVAL, uploaderId = 6L)
+        val changed = detail.copy(attachments = listOf(oldArrival), availableActions = listOf("START"))
+        for (status in listOf("REWORKING", "ACCEPTED")) {
+            val actions = repairActions(changed.copy(order = detail.order!!.copy(status = status)), worker)
+            assertTrue(actions.arrivalPhoto)
+            assertFalse(actions.completionPhoto)
+        }
+        val proxy = repairActions(detail, worker)
+        assertTrue(proxy.arrivalPhoto)
+        assertFalse(proxy.completionPhoto)
+        val arrived = repairActions(changed, worker)
+        assertFalse(arrived.arrivalPhoto)
+        assertTrue(arrived.completionPhoto)
     }
 
     @Test
@@ -79,8 +165,36 @@ class RepairWorkflowTest {
         assertTrue(repairActions(unfinished, worker).actions.isEmpty())
         val ready = unfinished.copy(attachments = unfinished.attachments + old.copy(roundNo = 2))
         assertEquals(listOf(RepairAction.REQUEST_CONFIRM), repairActions(ready, worker).actions)
+        val photos = ready.attachments.map { it.copy(uploaderId = 5L, dispatchNo = 3) }
+        val completed = repairActions(ready.copy(attachments = photos), worker)
+        assertFalse(completed.arrivalPhoto)
+        assertFalse(completed.completionPhoto)
+        assertEquals(photos.filter { it.roundNo == 2 }, completed.originals)
+        assertEquals(RepairAction.REQUEST_CONFIRM, completed.primary)
+        val handedOver = ready.copy(order = detail.order!!.copy(status = "ACCEPTED"))
+        assertTrue(repairActions(handedOver, worker).actions.isEmpty())
         val waiting = ready.copy(waitRecords = listOf(RepairWaitRecordDto(open = true)))
         assertTrue(repairActions(waiting, worker).actions.isEmpty())
+    }
+
+    @Test
+    fun `仅授权待确认轮次可验收且现场确认照选填`() {
+        val pending = detail.copy(order = detail.order!!.copy(status = "WAIT_CONFIRM"),
+            availableActions = listOf("CONFIRM"))
+        val manager = UserVo(userId = 7L, permissionCodes = emptyList())
+        val actions = repairActions(pending, manager)
+        assertEquals(RepairAction.CONFIRM, actions.primary)
+        assertFalse(actions.confirmPhoto)
+        val director = manager.copy(roles = listOf(Roles.WORKSHOP_DIRECTOR), workshopId = 8L,
+            permissionCodes = listOf(Perm.ATTACHMENT_UPLOAD))
+        assertTrue(repairActions(pending, director).confirmPhoto)
+        val escalated = repairActions(pending, director.copy(workshopId = 9L))
+        assertEquals(RepairAction.CONFIRM, escalated.primary)
+        assertFalse(escalated.confirmPhoto)
+        assertFalse(repairActions(pending, director.copy(roles = listOf(Roles.ADMIN))).confirmPhoto)
+        assertTrue(repairActions(pending.copy(availableActions = emptyList()), manager).actions.isEmpty())
+        assertTrue(repairActions(pending.copy(order = detail.order), manager).actions.isEmpty())
+        assertTrue(repairActions(pending.copy(order = pending.order!!.copy(currentRoundNo = null)), manager).actions.isEmpty())
     }
 
     @Test

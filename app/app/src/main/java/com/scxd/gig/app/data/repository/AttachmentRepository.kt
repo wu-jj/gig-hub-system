@@ -4,7 +4,6 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import com.scxd.gig.app.core.constant.Perm
 import com.scxd.gig.app.core.network.ApiClient
-import com.scxd.gig.app.core.network.ApiException
 import com.scxd.gig.app.core.network.AttachmentSessionChanged
 import com.scxd.gig.app.core.session.AttachmentUploadOwner
 import com.scxd.gig.app.core.network.apiData
@@ -211,10 +210,10 @@ class AttachmentRepository(
         val dao = daoFor(owner.baseUrl)
         val owned = currentRecord(record, owner, dao)
             ?: return SubmitOutcome.Rejected(record, "当前账号无法读取该待同步照片")
-        if (owned.syncStatus == PendingPhotoEntity.STATUS_MANUAL && sessionStore.attachmentSessionId(owner) != null) {
+        if (owned.retryMode == PhotoRetry.MANUAL && sessionStore.attachmentSessionId(owner) != null) {
             clearLegacyReference(owned, owner)
         }
-        return uploadRecord(owned, owner, dao)
+        return uploadRecord(owned, owner, dao, manual = true)
     }
 
     /** 放弃一条本地记录并删除文件。 */
@@ -319,9 +318,10 @@ class AttachmentRepository(
     private suspend fun uploadRecord(
         candidate: PendingPhotoEntity,
         owner: AttachmentUploadOwner,
-        dao: PendingPhotoDao
+        dao: PendingPhotoDao,
+        manual: Boolean = false
     ): SubmitOutcome = transfers.once(owner, candidate.clientRecordId) {
-        val outcome = sendRecord(candidate, owner, dao)
+        val outcome = sendRecord(candidate, owner, dao, manual)
         if (outcome is SubmitOutcome.Confirmed) {
             confirmations.emit(PhotoConfirmation(owner, candidate.bizType, candidate.bizNo, candidate.clientRecordId))
         }
@@ -331,13 +331,20 @@ class AttachmentRepository(
     private suspend fun sendRecord(
         candidate: PendingPhotoEntity,
         owner: AttachmentUploadOwner,
-        dao: PendingPhotoDao
+        dao: PendingPhotoDao,
+        manual: Boolean
     ): SubmitOutcome {
         if (sessionStore.attachmentSessionId(owner) == null) {
             return SubmitOutcome.Rejected(candidate, "服务或账号已切换，或无附件上传权限")
         }
         val record = currentRecord(candidate, owner, dao)
             ?: return SubmitOutcome.Rejected(candidate, "当前账号无法读取该待同步照片")
+        // 列表或后台任务取到的快照可能已过期，以上传前回读的状态为准。
+        when (record.retryMode) {
+            PhotoRetry.REJECTED -> return SubmitOutcome.Rejected(record, record.lastError ?: "该照片不可重试")
+            PhotoRetry.MANUAL -> if (!manual) return SubmitOutcome.Rejected(record, "请手动重试该照片")
+            PhotoRetry.AUTOMATIC -> Unit
+        }
         val file = File(record.filePath)
         if (!file.exists()) {
             deleteOwnedRecord(record, owner, dao)
@@ -377,16 +384,11 @@ class AttachmentRepository(
         if (error?.cause is AttachmentSessionChanged) {
             return SubmitOutcome.Queued(record, "当前账号已切换，已保留原服务和账号的待同步照片")
         }
-        val apiError = error as? ApiException
-        val message = error?.message ?: "上传失败"
-
-        // 权限、阶段、轮次、批次或版本被服务端拒绝属于确定性失败，重试不会变好，标记出来交给人工处理。
-        val definite = apiError != null && !apiError.isNetwork && !apiError.isUnauthorized
-        val status = if (definite) PendingPhotoEntity.STATUS_REJECTED else PendingPhotoEntity.STATUS_FAILED
+        val (status, message) = error.photoUploadFailure()
         dao.markFailure(owner.userId, record.clientRecordId, status, message)
 
         val updated = dao.findById(owner.userId, record.clientRecordId) ?: record
-        return if (definite) {
+        return if (status == PendingPhotoEntity.STATUS_REJECTED) {
             SubmitOutcome.Rejected(updated, message)
         } else {
             SubmitOutcome.Queued(updated, message)

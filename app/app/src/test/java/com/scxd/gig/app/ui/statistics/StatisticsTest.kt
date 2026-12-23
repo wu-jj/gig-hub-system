@@ -47,6 +47,17 @@ class StatisticsTest {
     }
 
     @Test
+    fun `待验收与返工中展示已完轮次累计值，零分钟和未完区分显示`() {
+        val timing = StatisticsTiming(repairMinutes = 35)
+        assertEquals("35 分钟", timing.repairSample(false))
+        assertEquals("35 分钟", timing.copy(anomaly = "维修工时").repairSample(false))
+        assertEquals("0 分钟", timing.copy(repairMinutes = 0).repairSample(false))
+        assertEquals("未完成", timing.copy(repairMinutes = null).repairSample(false))
+        assertEquals("未采集", timing.copy(repairMinutes = null).repairSample(true))
+        assertEquals("数据异常", timing.copy(repairMinutes = null, anomaly = "维修工时").repairSample(true))
+    }
+
+    @Test
     fun `兼容旧版摘要与带异常说明的可空计时明细`() {
         val legacy = Json.decodeFromString<StatisticsSummary>("""{
             "scope":"SELF","from":"2026-12-12","before":"2026-12-13","totals":{"total":1,"repair_avg":null},

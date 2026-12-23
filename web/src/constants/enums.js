@@ -169,12 +169,15 @@ export const CLIENT_SCOPE = {
 // 调试现场反馈的缺项候选，对应需求 FE-07 的建议缺项。
 export const FEEDBACK_ITEMS = ['机台清扫', '机台可作业条件', '刀具', '夹具', '其他调试物品']
 
-// 调试准备确认项，对应需求 FE-04 / FE-05。
-export const PREPARATION_ITEMS = ['机台清扫', '机台可作业条件', '刀具', '夹具', '其他调试物品']
+// 派发时逐项确认前四项，其他物品按实际情况勾选。缺项反馈仍沿用原来的名称。
+export const REQUIRED_PREPARATION_ITEMS = ['机台清扫', '机台可作业', '刀具', '夹具']
+export const PREPARATION_ITEMS = [...REQUIRED_PREPARATION_ITEMS, '其他物品']
 
 // 审计动作中文；后端 action 为英文常量，未收录的按原值展示。
 export const AUDIT_ACTION = {
   CREATE: '保存待准备',
+  REBUILD: '作废单关联重建',
+  CREATE_FROM_VOID: '从作废单新建待准备单',
   PUBLISH: '确认准备并派发',
   REISSUE: '处理反馈并原单重派',
   ACCEPT: '接单',

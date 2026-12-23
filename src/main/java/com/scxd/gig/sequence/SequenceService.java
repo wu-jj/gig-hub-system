@@ -7,6 +7,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 
 import java.time.Duration;
+import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -31,10 +32,13 @@ public class SequenceService {
     private final DatabaseSequenceService databaseSequenceService;
     /** 仅在独立发号事务成功提交后记为已核对，失败会在下次使用时重新校准。 */
     private final Set<GlobalSequence> initialized = ConcurrentHashMap.newKeySet();
+    private volatile String initializedOrderDay;
 
     public String nextOrderNo() {
         String day = TimeUtil.todayText();
-        return String.format("WO-%s-%03d", day, nextDaily("ORDER:" + day));
+        long number = databaseSequenceService.nextOrder(day, !day.equals(initializedOrderDay));
+        initializedOrderDay = day;
+        return String.format(Locale.ROOT, "WO-%s-%03d", day, number);
     }
 
     public String nextPurchaseNo() {

@@ -73,7 +73,8 @@ fun MessageListScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val list = state.list
-    val canRead = rememberAppContainer().sessionStore.user?.hasPermission(Perm.MESSAGE_READ) == true
+    val session = rememberAppContainer().sessionStore
+    val canRead = session.user?.hasPermission(Perm.MESSAGE_READ) == true
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.refresh() }
     var showFilters by rememberSaveable { mutableStateOf(false) }
 
@@ -146,7 +147,7 @@ fun MessageListScreen(
                 else -> {
                     items(list.items.distinctBy { it.messageNo }, key = { it.messageNo.orEmpty() }) { message ->
                         MessageCard(message) {
-                            if (canRead && message.unread) message.messageNo?.let { viewModel.markRead(listOf(it)) }
+                            message.readTarget(session.user)?.let { viewModel.markRead(listOf(it)) }
                             onOpen(message.bizType, message.bizNo)
                         }
                     }

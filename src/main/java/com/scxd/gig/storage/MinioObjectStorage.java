@@ -1,6 +1,7 @@
 package com.scxd.gig.storage;
 
 import com.scxd.gig.exception.ServiceException;
+import com.scxd.gig.exception.StorageWriteException;
 import com.scxd.gig.storage.config.MinioProperties;
 import io.minio.BucketExistsArgs;
 import io.minio.GetObjectArgs;
@@ -44,7 +45,7 @@ public class MinioObjectStorage implements ObjectStorage {
             return new StoredObject(properties.getBucket(), objectKey, size, contentType);
         } catch (Exception e) {
             log.error("对象存储写入失败，objectKey={}", objectKey, e);
-            throw new ServiceException("附件上传失败，请稍后重试");
+            throw new StorageWriteException();
         }
     }
 

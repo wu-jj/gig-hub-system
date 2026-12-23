@@ -117,7 +117,7 @@ class RepairDetailViewModel(
     // 业务动作
     // ------------------------------------------------------------------
 
-    fun accept() = withOrder { order ->
+    fun accept() = withOrder({ RepairAction.ACCEPT in it.actions }) { order ->
         val request = RepairAcceptRequest("", repairNo, order.businessVersion!!)
         act(request) { id -> repository.accept(request.copy(requestId = id)) }
     }
@@ -129,10 +129,7 @@ class RepairDetailViewModel(
         targetUserId: Long? = null,
         scheduleId: Long? = null,
         exceptionNo: String? = null
-    ) = withOrder { order ->
-        if (action.name !in _state.value.detail?.availableActions.orEmpty()) {
-            return@withOrder fail("该工单已变更，请刷新后查看")
-        }
+    ) = withOrder({ action in it.actions }) { order ->
         val request = RepairWorkflowRequest(
             requestId = "",
             repairNo = repairNo,
@@ -146,7 +143,7 @@ class RepairDetailViewModel(
         act(request) { id -> repository.workflow(request.copy(requestId = id)) }
     }
 
-    fun requestConfirm(remark: String?) = withOrder { order ->
+    fun requestConfirm(remark: String?) = withOrder({ RepairAction.REQUEST_CONFIRM in it.actions }) { order ->
         val roundNo = order.currentRoundNo
             ?: return@withOrder fail("当前没有进行中的轮次")
         val request = RepairRequestConfirmRequest(
@@ -159,7 +156,9 @@ class RepairDetailViewModel(
         act(request) { id -> repository.requestConfirm(request.copy(requestId = id)) }
     }
 
-    fun confirm(result: String, reason: String?) = withOrder { order ->
+    fun confirm(result: String, reason: String?) = withOrder({ RepairAction.CONFIRM in it.actions }) { order ->
+        if (result !in setOf("SUCCESS", "REWORK")) return@withOrder fail("请选择验收结论")
+        if (result == "REWORK" && reason.isNullOrBlank()) return@withOrder fail("请填写返工原因")
         val roundNo = order.currentRoundNo
             ?: return@withOrder fail("当前没有待确认的轮次")
         val request = RepairConfirmRequest(
@@ -173,12 +172,14 @@ class RepairDetailViewModel(
         act(request) { id -> repository.confirm(request.copy(requestId = id)) }
     }
 
-    fun voidOrder(reason: String, relatedRepairNo: String?) = withOrder { order ->
+    fun voidOrder(reason: String, relatedRepairNo: String?) = withOrder({ RepairAction.VOID in it.actions }) { order ->
+        if (reason.isBlank()) return@withOrder fail("请填写作废原因")
         val request = RepairVoidRequest("", repairNo, order.businessVersion!!, reason, relatedRepairNo)
         act(request) { id -> repository.voidOrder(request.copy(requestId = id)) }
     }
 
-    fun resume(reason: String) = withOrder { order ->
+    fun resume(reason: String) = withOrder(RepairActions::resumePurchase) { order ->
+        if (reason.isBlank()) return@withOrder fail("请填写恢复维修原因")
         val roundNo = order.currentRoundNo
             ?: return@withOrder fail("当前没有进行中的轮次")
         val request = RepairResumeRequest(
@@ -195,11 +196,18 @@ class RepairDetailViewModel(
     // 内部
     // ------------------------------------------------------------------
 
-    private fun withOrder(block: (RepairOrderDto) -> Unit) {
-        val order = _state.value.order
-        if (order == null || order.businessVersion == null) {
+    /** 接单、通知、验收、交接及领导代办都以当前身份和详情可办动作为准。 */
+    private fun withOrder(allowed: (RepairActions) -> Boolean, block: (RepairOrderDto) -> Unit) {
+        val state = _state.value
+        val detail = state.detail
+        val order = detail?.order
+        if (detail == null || order == null || order.repairNo != repairNo || order.businessVersion == null) {
             fail("单据信息不完整，请刷新后重试")
             return
+        }
+        val user = sessionStore.user
+        if (user?.userId == null || state.user?.userId != user.userId || !allowed(repairActions(detail, user))) {
+            return fail("当前账号或工单状态已变更，请刷新后查看")
         }
         block(order)
     }

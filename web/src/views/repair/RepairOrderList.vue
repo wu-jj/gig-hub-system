@@ -5,7 +5,7 @@
         <div class="list-header">
           <span class="gig-section-title">维修单</span>
           <el-button
-            v-if="auth.has(PERM.REPAIR_CREATE)"
+            v-if="canReport"
             type="primary"
             :disabled="!canCreate"
             @click="openCreate"
@@ -15,15 +15,15 @@
         </div>
       </template>
 
-      <el-alert v-if="auth.has(PERM.REPAIR_CREATE) && !canCreate" type="info" :closable="false" style="margin-bottom: 12px">
+      <el-alert v-if="canReport && !canCreate" type="info" :closable="false" style="margin-bottom: 12px">
         报修派工仅本车间主任可办理，当前账号未归属车间。
       </el-alert>
 
       <div class="gig-toolbar">
-        <el-select v-model="filters.status" clearable placeholder="状态" style="width: 150px" @change="reload">
+        <el-select v-model="filters.status" clearable placeholder="状态" style="width: 150px" @change="search">
           <el-option v-for="item in statusOptions" :key="item.value" :label="item.label" :value="item.value" />
         </el-select>
-        <el-select v-model="filters.objectType" clearable placeholder="报修对象" style="width: 130px" @change="reload">
+        <el-select v-model="filters.objectType" clearable placeholder="报修对象" style="width: 130px" @change="search">
           <el-option
             v-for="item in objectTypeOptions"
             :key="item.value"
@@ -31,10 +31,10 @@
             :value="item.value"
           />
         </el-select>
-        <el-select v-model="filters.urgency" clearable placeholder="紧急程度" style="width: 130px" @change="reload">
+        <el-select v-model="filters.urgency" clearable placeholder="紧急程度" style="width: 130px" @change="search">
           <el-option v-for="item in urgencyOptions" :key="item.value" :label="item.label" :value="item.value" />
         </el-select>
-        <el-select v-model="filters.faultType" clearable placeholder="故障分类" style="width: 160px" @change="reload">
+        <el-select v-model="filters.faultType" clearable placeholder="故障分类" style="width: 160px" @change="search">
           <el-option v-for="item in faultTypes" :key="item.code" :label="item.name" :value="item.code" />
         </el-select>
         <el-input
@@ -42,7 +42,7 @@
           clearable
           placeholder="单号/对象/故障说明"
           style="width: 220px"
-          @keyup.enter="reload"
+          @keyup.enter="search"
         />
         <el-date-picker
           v-model="dispatchedRange"
@@ -51,9 +51,9 @@
           start-placeholder="派工起"
           end-placeholder="派工止"
           style="width: 260px"
-          @change="reload"
+          @change="search"
         />
-        <el-button type="primary" @click="reload">查询</el-button>
+        <el-button type="primary" @click="search">查询</el-button>
         <el-button @click="resetFilters">重置</el-button>
       </div>
 
@@ -209,8 +209,8 @@
         <el-form-item v-if="createForm.assignType === 'DESIGNATED' && createForm.assigneeId && auth.has(PERM.SHIFT_QUERY)" label="目标班次">
           <RepairShiftSelect v-model="createForm.scheduleId" :employee-id="createForm.assigneeId" :workshop-id="auth.workshopId" />
         </el-form-item>
-        <el-form-item label="关联原单">
-          <el-input v-model.trim="createForm.relatedRepairNo" maxlength="32" placeholder="同一设备故障复发时填写原结单号" />
+        <el-form-item label="复发原单号">
+          <el-input v-model.trim="createForm.relatedRepairNo" maxlength="32" placeholder="故障复发时填写本车间同一报修对象的已修复单号" />
         </el-form-item>
         <el-form-item label="备注">
           <el-input v-model="createForm.remark" maxlength="500" placeholder="可不填" />
@@ -227,7 +227,6 @@
 
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
-import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { useAuthStore } from '@/stores/auth'
 import { PERM } from '@/constants/permissions'
@@ -242,24 +241,19 @@ import {
 import { createRepairOrder, queryRepairOrders, repairCandidates } from '@/api/repair'
 import { listFixtures, listMachines } from '@/api/organization'
 import { listFaultTypes } from '@/api/catalog'
-import { emptyPage } from '@/api/http'
+import { useOrderList } from '@/composables/useOrderList'
 import { requestForForm } from '@/utils/request-id'
 import RepairShiftSelect from './RepairShiftSelect.vue'
 import { formatDateTime, personName } from '@/utils/format'
 import StatusTag from '@/components/StatusTag.vue'
 
 const auth = useAuthStore()
-const router = useRouter()
 
-const loading = ref(false)
 const saving = ref(false)
-const rows = ref([])
-const total = ref(0)
-const page = ref(1)
-const size = ref(10)
-
-const filters = reactive({ status: '', objectType: '', urgency: '', faultType: '', keyword: '' })
-const dispatchedRange = ref([])
+const {
+  filters, dispatchedRange, page, size, loading, rows, total,
+  reload, search, resetFilters, openOrder
+} = useOrderList(queryRepairOrders, { status: '', objectType: '', urgency: '', faultType: '', keyword: '' })
 
 const statusOptions = optionsOf(REPAIR_STATUS)
 const objectTypeOptions = optionsOf(REPAIR_OBJECT_TYPE)
@@ -289,7 +283,9 @@ const createForm = reactive({
   remark: ''
 })
 
-const canCreate = computed(() => auth.workshopId !== null && auth.workshopId !== undefined)
+const canReport = computed(() => auth.has(PERM.REPAIR_CREATE)
+  && auth.roles.includes('车间主任') && !auth.roles.includes('超级管理员'))
+const canCreate = computed(() => canReport.value && auth.workshopId != null)
 
 const machineOptions = computed(() =>
   machines.value.map((item) => ({
@@ -338,40 +334,8 @@ function onFixtureChange(fixtureId) {
   createForm.station = fixture?.station ?? ''
 }
 
-async function reload() {
-  loading.value = true
-  try {
-    const body = {
-      status: filters.status || undefined,
-      objectType: filters.objectType || undefined,
-      urgency: filters.urgency || undefined,
-      faultType: filters.faultType || undefined,
-      keyword: filters.keyword.trim() || undefined,
-      dispatchedFrom: dispatchedRange.value?.[0] || undefined,
-      dispatchedTo: dispatchedRange.value?.[1] || undefined
-    }
-    const result = await queryRepairOrders(body, page.value, size.value)
-    const pageData = result ?? emptyPage()
-    rows.value = pageData.content ?? []
-    total.value = pageData.totalElements ?? 0
-  } finally {
-    loading.value = false
-  }
-}
-
-function resetFilters() {
-  filters.status = ''
-  filters.objectType = ''
-  filters.urgency = ''
-  filters.faultType = ''
-  filters.keyword = ''
-  dispatchedRange.value = []
-  page.value = 1
-  reload()
-}
-
 function openDetail(row) {
-  router.push({ name: 'RepairOrderDetail', params: { repairNo: row.repairNo } })
+  openOrder({ name: 'RepairOrderDetail', params: { repairNo: row.repairNo } })
 }
 
 async function loadOptions() {
@@ -387,6 +351,7 @@ async function loadOptions() {
 }
 
 async function openCreate() {
+  if (!canCreate.value) return
   createForm.objectType = 'EQUIPMENT'
   createForm.machineId = null
   createForm.fixtureAssetId = null
@@ -408,7 +373,7 @@ async function openCreate() {
 }
 
 async function submitCreate() {
-  if (!createFormRef.value) return
+  if (!canCreate.value || !createFormRef.value) return
   const valid = await createFormRef.value.validate().catch(() => false)
   if (!valid) return
 

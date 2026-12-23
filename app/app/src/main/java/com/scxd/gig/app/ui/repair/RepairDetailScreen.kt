@@ -46,6 +46,7 @@ import com.scxd.gig.app.ui.common.LabeledValue
 import com.scxd.gig.app.ui.common.LoadingBlock
 import com.scxd.gig.app.ui.common.NoticeBanner
 import com.scxd.gig.app.ui.common.PendingPhotoCard
+import com.scxd.gig.app.ui.common.FormTextField
 import com.scxd.gig.app.ui.common.ReasonDialog
 import com.scxd.gig.app.ui.common.SectionCard
 import com.scxd.gig.app.ui.common.SectionDivider
@@ -95,6 +96,11 @@ fun RepairDetailScreen(
 
     fun startCapture(stage: String, caption: String, needMachineWatermark: Boolean) {
         val target = order ?: return
+        // 拍摄时固定主修批次，离线期间发生同轮改派也不补填新批次。
+        val batch = when (stage) {
+            STAGE_ARRIVAL, STAGE_COMPLETION -> detail?.workerPhotoBatch ?: return
+            else -> null
+        }
         capture(
             CaptureRequest(
                 caption = caption,
@@ -102,11 +108,13 @@ fun RepairDetailScreen(
                 machineCode = machineCode.takeIf { needMachineWatermark },
                 machineLabel = machineLabel,
                 roundNo = target.currentRoundNo,
+                dispatchNo = batch,
                 ownerUserId = state.user?.userId
             )
         )
     }
 
+    var successNote by remember(order?.repairNo, order?.currentRoundNo) { mutableStateOf("") }
     val actions = detail?.let { repairActions(it, state.user) } ?: RepairActions()
     val enabled = !state.submitting && !state.uploading && !state.loading && state.error == null
     Scaffold(
@@ -117,6 +125,7 @@ fun RepairDetailScreen(
         bottomBar = {
             if (detail != null && state.error == null) {
                 RepairActionDock(detail, actions, enabled, viewModel,
+                    successNote = successNote,
                     onArrival = { startCapture(STAGE_ARRIVAL, "维修到岗照", true) },
                     onCompletion = { startCapture(STAGE_COMPLETION, "维修完工照", false) },
                     onResume = { showResume = true },
@@ -163,6 +172,24 @@ fun RepairDetailScreen(
                         viewModel = viewModel
                     )
 
+                    if (detail.voidBlockedByPurchase) {
+                        NoticeBanner("存在未处置的采购单，请先完成采购处置再作废维修单。", Tone.WARNING)
+                    }
+
+                    if (actions.primary == RepairAction.CONFIRM) {
+                        SectionCard(title = "主任到场确认") {
+                            Text("核实设备正常运行后，点“确认维修成功”直接结单。无法正常运行时请退回返工，现场确认照选填。")
+                            FormTextField(
+                                value = successNote,
+                                onValueChange = { successNote = it },
+                                label = "验收成功说明（选填）",
+                                enabled = enabled,
+                                singleLine = false,
+                                maxLength = 1000
+                            )
+                        }
+                    }
+
                     if (openWait && order.status == "PURCHASING") {
                         NoticeBanner(
                             text = "待料尚未结束，如需人员或物料支持可申请协助。",
@@ -199,13 +226,16 @@ fun RepairDetailScreen(
                                 add("补拍" to { showSupplement = true })
                             }
                         }
-                        if (photoButtons.isEmpty()) {
+                        if (actions.missingPhotoAssignment) {
+                            NoticeBanner("未取得当前主修批次，请刷新派工。若仍缺少批次，请联系管理员核对服务版本。", Tone.WARNING)
+                        }
+                        if (photoButtons.isEmpty() && !actions.missingPhotoAssignment) {
                             Text(
                                 text = "当前阶段不需要拍照。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                        } else {
+                        } else if (photoButtons.isNotEmpty()) {
                             ButtonGrid(buttons = photoButtons, enabled = enabled)
                         }
 
@@ -358,14 +388,15 @@ fun RepairDetailScreen(
             onConfirm = { originalNo, reason ->
                 showSupplement = false
                 val target = order ?: return@SupplementDialog
+                val original = actions.originals.firstOrNull { it.attachmentNo == originalNo }
+                    ?: return@SupplementDialog
                 capture(
                     CaptureRequest(
                         caption = "补拍",
                         stage = STAGE_SUPPLEMENT,
                         roundNo = target.currentRoundNo,
-                        machineCode = machineCode.takeIf {
-                            detail.attachments.any { it.attachmentNo == originalNo && it.stage == STAGE_ARRIVAL }
-                        },
+                        dispatchNo = original.dispatchNo,
+                        machineCode = machineCode.takeIf { original.stage == STAGE_ARRIVAL },
                         machineLabel = machineLabel,
                         relatedOriginalNo = originalNo,
                         supplementReason = reason,

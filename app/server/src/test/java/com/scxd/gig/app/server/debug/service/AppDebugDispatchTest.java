@@ -11,8 +11,10 @@ import com.scxd.gig.catalog.repository.ProductProcessRepository;
 import com.scxd.gig.catalog.repository.ProductRepository;
 import com.scxd.gig.debug.command.DebugPublishCommand;
 import com.scxd.gig.debug.command.DebugReadyOrderCommand;
+import com.scxd.gig.debug.command.DebugReissueCommand;
 import com.scxd.gig.debug.dto.DebugActionResult;
 import com.scxd.gig.debug.entity.DebugDispatch;
+import com.scxd.gig.debug.entity.DebugFeedback;
 import com.scxd.gig.debug.entity.DebugOrder;
 import com.scxd.gig.debug.entity.DebugPrepRecord;
 import com.scxd.gig.debug.entity.DebugRound;
@@ -80,6 +82,7 @@ class AppDebugDispatchTest {
     private final DebugOrderRepository orders = mock(DebugOrderRepository.class);
     private final DebugPrepRecordRepository preparations = mock(DebugPrepRecordRepository.class);
     private final DebugDispatchRepository dispatches = mock(DebugDispatchRepository.class);
+    private final DebugFeedbackRepository feedbacks = mock(DebugFeedbackRepository.class);
     private final DebugRoundRepository rounds = mock(DebugRoundRepository.class);
     private final MachineRepository machines = mock(MachineRepository.class);
     private final ProductRepository products = mock(ProductRepository.class);
@@ -92,7 +95,7 @@ class AppDebugDispatchTest {
     private final AuditService audit = mock(AuditService.class);
     private final NotificationService notification = mock(NotificationService.class);
     private final DebugOrderService service = new DebugOrderService(orders, preparations, dispatches,
-            mock(DebugFeedbackRepository.class), rounds, mock(DebugDefectRepository.class), machines, products, processes, productProcesses,
+            feedbacks, rounds, mock(DebugDefectRepository.class), machines, products, processes, productProcesses,
             users, mock(AttachmentRepository.class), sequence, current, new IdempotencyService(requests, current), audit, notification);
 
     @BeforeEach
@@ -178,6 +181,19 @@ class AppDebugDispatchTest {
     }
 
     @Test
+    @DisplayName("未勾选其他物品时直接派发，准备记录仅包含四项必备条件")
+    void savesOnlyConfirmedItemsWhenOtherItemsAreNotChecked() {
+        configureCandidates(debugger(51L));
+        service.createReady(new DebugReadyOrderCommand("four-items", 1L, 2L, 3L, null, null, null,
+                null, false, AssignType.RANDOM, null));
+        var prep = ArgumentCaptor.forClass(DebugPrepRecord.class);
+        verify(preparations).save(prep.capture());
+        assertThat(prep.getValue().getResult()).isEqualTo(PreparationStatus.COMPLETED);
+        assertThat(prep.getValue().getItems()).isEqualTo("机台清扫,机台可作业,刀具,夹具");
+        verify(dispatches).save(any());
+    }
+
+    @Test
     @DisplayName("指定同车间候选时只派发给选定人员")
     void assignsOnlyTheDesignatedCandidate() {
         configureCandidates(debugger(51L), debugger(52L));
@@ -227,6 +243,37 @@ class AppDebugDispatchTest {
     }
 
     @Test
+    @DisplayName("确认派发只勾一项时不能选人、写派发历史或发送消息")
+    void rejectsPartialPreparationOnPublish() {
+        existingOrder();
+        when(requests.findReserved("legacy-request", LEGACY_PUBLISH))
+                .thenReturn(Optional.of(BizRequest.of("legacy-request", LEGACY_PUBLISH, DIRECTOR_ID, null)));
+        DebugPublishCommand command = new DebugPublishCommand("legacy-request", ORDER_NO, 0, List.of("夹具"),
+                "已补齐夹具", "DESIGNATED", 51L, null);
+
+        assertThatThrownBy(() -> service.publish(command)).isInstanceOf(ServiceException.class)
+                .hasMessageContaining("机台清扫、机台可作业、刀具");
+        verifyNoInteractions(users, preparations, dispatches, rounds, audit, notification);
+    }
+
+    @Test
+    @DisplayName("反馈重派缺少夹具时，其他物品不能代替夹具，反馈仍待处理")
+    void rejectsPartialPreparationOnReissue() {
+        existingOrder();
+        DebugFeedback feedback = DebugFeedback.of("F1", ORDER_NO, 1, 1, "夹具", "缺夹具", 51L, "调试员", null, OPERATION_NO);
+        when(feedbacks.findByFeedbackNo("F1")).thenReturn(Optional.of(feedback));
+        when(requests.findReserved("reissue", "DEBUG_REISSUE"))
+                .thenReturn(Optional.of(BizRequest.of("reissue", "DEBUG_REISSUE", DIRECTOR_ID, null)));
+        DebugReissueCommand command = new DebugReissueCommand("reissue", ORDER_NO, 0, "F1",
+                List.of("机台清扫", "机台可作业", "刀具", "其他物品"), "已处理", "DESIGNATED", 51L, null);
+
+        assertThatThrownBy(() -> service.reissue(command)).isInstanceOf(ServiceException.class)
+                .hasMessageContaining("夹具");
+        assertThat(feedback.getHandled()).isFalse();
+        verifyNoInteractions(users, preparations, dispatches, rounds, audit, notification);
+    }
+
+    @Test
     @DisplayName("竞争发布同一待准备单时在写派发历史前报告主单版本冲突")
     void detectsPublishConflictBeforeWritingHistory() {
         DebugOrder order = existingOrder();
@@ -252,12 +299,13 @@ class AppDebugDispatchTest {
     }
 
     private DebugPublishCommand publishCommand() {
-        return new DebugPublishCommand("legacy-request", ORDER_NO, 0, List.of("夹具"), "已补齐夹具",
+        return new DebugPublishCommand("legacy-request", ORDER_NO, 0, List.of("机台清扫", "机台可作业条件", "刀具", "夹具"), "已补齐夹具",
                 "DESIGNATED", 51L, null);
     }
 
     private DebugReadyOrderCommand command(AssignType type, Long assigneeId) {
-        return new DebugReadyOrderCommand("first-request", 1L, 2L, 3L, "程序说明", null, null, "全部已准备", type, assigneeId);
+        return new DebugReadyOrderCommand("first-request", 1L, 2L, 3L, "程序说明", null, null, "全部已准备",
+                true, type, assigneeId);
     }
 
     private void configureCandidates(UserInfo... candidates) {

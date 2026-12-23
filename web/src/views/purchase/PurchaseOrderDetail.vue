@@ -12,10 +12,13 @@
               <el-tag size="small" type="info">第 {{ order.version }} 版</el-tag>
             </div>
             <div class="header-actions">
-              <el-button v-if="canApprove" type="primary" @click="openApprove">审批</el-button>
+              <template v-if="canApprove">
+                <el-button type="primary" @click="approve">批准</el-button>
+                <el-button type="danger" plain @click="openReject">驳回</el-button>
+              </template>
               <el-button v-if="canProcure" type="primary" @click="openProcure">登记采购</el-button>
               <el-button v-if="canArrive" type="primary" @click="openArrive">登记到货</el-button>
-              <el-button @click="reload">刷新</el-button>
+              <el-button :disabled="saving" @click="reload">刷新</el-button>
             </div>
           </div>
         </template>
@@ -48,11 +51,11 @@
           <el-descriptions-item label="到货凭证">{{ arrivedCount }} 张</el-descriptions-item>
           <el-descriptions-item label="领用人">{{ personName(order.receivedSnapshot) }}</el-descriptions-item>
           <el-descriptions-item label="领用时间">{{ formatDateTime(order.receivedAt) }}</el-descriptions-item>
-          <el-descriptions-item label="领用说明">由原申请维修员在 App 端确认</el-descriptions-item>
+          <el-descriptions-item label="领用说明">由当前领用责任人在 App 端确认</el-descriptions-item>
         </el-descriptions>
 
         <div class="gig-readonly-tip" style="margin-top: 8px">
-          同一版本只产生一次有效审批决定；写动作都需要携带当前业务版本，状态已被他人更新时服务端会返回冲突，请刷新后重试。
+          同一版本仅首次审批生效。若他人已处理，页面会自动刷新。
         </div>
       </el-card>
 
@@ -133,30 +136,31 @@
             :biz-no="order.purchaseNo"
             stage="ARRIVED"
             :purchase-version="order.version"
-            @uploaded="onUploaded"
+            @uploaded="reload"
           />
         </div>
 
-        <div v-if="supplementTarget" style="margin-bottom: 12px">
+        <div v-if="supplementTarget && canSupplement(supplementTarget)" style="margin-bottom: 12px">
           <AttachmentUploader
             biz-type="PURCHASE"
             :biz-no="order.purchaseNo"
             stage="SUPPLEMENT"
             :purchase-version="supplementTarget.purchaseVersion ?? order.version"
             :related-original-no="supplementTarget.attachmentNo"
-            @uploaded="onUploaded"
+            @uploaded="reload"
           />
         </div>
 
         <div class="gig-readonly-tip" style="margin-bottom: 12px">
-          申请佐证由申请维修员在待审批阶段上传；到货凭证由本车间维修主管在采购中阶段上传，上传后仍需登记到货才算已到货。
+          申请佐证由当前领用责任人在待审批阶段上传；到货凭证由本车间维修主管在采购中阶段上传，上传后仍需登记到货才算已到货。
           已提交的照片只能追加补拍，不能替换或删除。
         </div>
 
         <AttachmentGallery
           :attachments="detail.attachments"
           group-by-version
-          :allow-supplement="canSupplement"
+          :allow-supplement="canUploadArrived"
+          :supplement-filter="canSupplement"
           @supplement="onSupplement"
         />
       </el-card>
@@ -169,31 +173,26 @@
       <el-empty v-if="!order && !loading" description="采购单不存在或无权查看" />
     </div>
 
-    <el-dialog v-model="approveVisible" title="采购审批" width="520px">
+    <el-dialog v-model="rejectVisible" title="驳回采购申请" width="520px">
       <el-alert type="info" :closable="false" style="margin-bottom: 12px">
-        同车间主任或维修主管任一人首个有效决定即生效，另一人只可查看结果；驳回必须填写原因，且驳回本身不代表维修已恢复。
+        驳回不会结束待料，当前领用责任人可修改后重提新版本。
       </el-alert>
-      <el-form ref="approveFormRef" :model="approveForm" :rules="approveRules" label-width="110px">
-        <el-form-item label="审批决定" prop="result">
-          <el-radio-group v-model="approveForm.result">
-            <el-radio value="APPROVED">批准</el-radio>
-            <el-radio value="REJECTED">驳回</el-radio>
-          </el-radio-group>
-        </el-form-item>
-        <el-form-item label="审批原因" prop="reason">
+      <el-form label-width="110px">
+        <el-form-item label="驳回原因" required>
           <el-input
-            v-model="approveForm.reason"
+            v-model="rejectReason"
             type="textarea"
             :rows="3"
             maxlength="1000"
             show-word-limit
-            :placeholder="approveForm.result === 'REJECTED' ? '驳回必须填写原因' : '可不填'"
+            placeholder="请输入驳回原因"
           />
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="approveVisible = false">取消</el-button>
-        <el-button type="primary" :loading="saving" @click="submitApprove">提交决定</el-button>
+        <el-button @click="rejectVisible = false">取消</el-button>
+        <el-button type="danger" :loading="saving" :disabled="!rejectReason.trim() || !canApprove"
+                   @click="submitReject">确认驳回</el-button>
       </template>
     </el-dialog>
 
@@ -218,7 +217,7 @@
 
     <el-dialog v-model="arriveVisible" title="登记到货" width="520px">
       <el-alert type="info" :closable="false" style="margin-bottom: 12px">
-        当前方案按整张采购申请整单到货；登记后将通知原申请维修员领用，并为其生成领用待办。
+        整单登记到货。{{ order?.currentReceiverId != null ? '登记后将通知当前领用责任人，并生成领用待办。' : '尚未指定领用责任人，本次登记不会发送领用通知。' }}
       </el-alert>
       <el-form ref="arriveFormRef" :model="arriveForm" label-width="110px">
         <el-form-item label="到货凭证">
@@ -251,7 +250,7 @@ import { useAuthStore } from '@/stores/auth'
 import { PERM } from '@/constants/permissions'
 import { PURCHASE_APPROVAL_RESULT, PURCHASE_STATUS } from '@/constants/enums'
 import { approvePurchase, arrivePurchase, procurePurchase, purchaseDetail } from '@/api/purchase'
-import { newRequestId } from '@/utils/request-id'
+import { requestForForm } from '@/utils/request-id'
 import { formatDateTime, personName } from '@/utils/format'
 import StatusTag from '@/components/StatusTag.vue'
 import AttachmentGallery from '@/components/AttachmentGallery.vue'
@@ -269,9 +268,9 @@ const saving = ref(false)
 const detail = ref(null)
 const supplementTarget = ref(null)
 
-const approveVisible = ref(false)
-const approveFormRef = ref()
-const approveForm = reactive({ result: 'APPROVED', reason: '' })
+const rejectVisible = ref(false)
+const rejectReason = ref('')
+const approvalRequest = requestForForm('PURAPV')
 
 const procureVisible = ref(false)
 const procureFormRef = ref()
@@ -281,55 +280,48 @@ const arriveVisible = ref(false)
 const arriveFormRef = ref()
 const arriveForm = reactive({ remark: '' })
 
-const approveRules = {
-  result: [{ required: true, message: '请选择审批决定', trigger: 'change' }],
-  reason: [
-    {
-      validator: (_rule, value, callback) => {
-        if (approveForm.result === 'REJECTED' && !String(value ?? '').trim()) {
-          callback(new Error('驳回必须填写原因'))
-          return
-        }
-        callback()
-      },
-      trigger: 'blur'
-    }
-  ]
-}
-
 const order = computed(() => detail.value?.order ?? null)
 
-const arrivedCount = computed(
-  () => (detail.value?.attachments ?? []).filter((item) => item.stage === 'ARRIVED').length
-)
+function isArrivalPhoto(item) {
+  return item.stage === 'ARRIVED' && item.syncStatus === 'CONFIRMED' && item.bizNo === order.value?.purchaseNo &&
+    item.purchaseVersion === order.value?.version
+}
 
-const canApprove = computed(() => auth.has(PERM.PURCHASE_APPROVE) && order.value?.status === 'PENDING_APPROVAL')
+const arrivedCount = computed(() => (detail.value?.attachments ?? []).filter(isArrivalPhoto).length)
 
-const canProcure = computed(() => auth.has(PERM.PURCHASE_PROCURE) && order.value?.status === 'APPROVED')
+// 后端按当前业务角色、车间、最新版本和原维修单状态给出可办理动作。
+function allowed(action, permission) {
+  return !loading.value && !saving.value && order.value?.purchaseNo === purchaseNo.value &&
+    order.value?.businessVersion != null && auth.has(permission) &&
+    detail.value?.managementActions?.includes(action)
+}
 
-// 后端要求登记到货前该版本至少已上传一张到货凭证，这里提前拦一层避免必然的失败请求。
-const canArrive = computed(
-  () => auth.has(PERM.PURCHASE_ARRIVE) && order.value?.status === 'PROCURING' && arrivedCount.value > 0
-)
+const canApprove = computed(() => allowed('APPROVE', PERM.PURCHASE_APPROVE))
+const canProcure = computed(() => allowed('PROCURE', PERM.PURCHASE_PROCURE))
+const canArrive = computed(() => allowed('ARRIVE', PERM.PURCHASE_ARRIVE) && arrivedCount.value > 0)
+const canUploadArrived = computed(() =>
+  allowed('UPLOAD_ARRIVED', PERM.ATTACHMENT_UPLOAD) && auth.has(PERM.PURCHASE_ARRIVE))
 
-const canUploadArrived = computed(
-  () =>
-    auth.has(PERM.ATTACHMENT_UPLOAD) &&
-    auth.has(PERM.PURCHASE_ARRIVE) &&
-    order.value?.status === 'PROCURING'
-)
+function canSupplement(item) {
+  return canUploadArrived.value && isArrivalPhoto(item) && !!item.attachmentNo
+}
 
-const canSupplement = computed(() => auth.has(PERM.ATTACHMENT_UPLOAD) && !!order.value)
-
+// 切换采购版本时丢弃旧响应，避免迟到的请求覆盖新版本。
+let generation = 0
 async function reload() {
-  if (!purchaseNo.value) return
-  loading.value = true
+  const target = purchaseNo.value
+  const token = ++generation
+  closeForms()
+  detail.value = null
+  loading.value = !!target
+  if (!target) return
   try {
-    detail.value = await purchaseDetail(purchaseNo.value)
+    const result = await purchaseDetail(target)
+    if (token === generation && result?.order?.purchaseNo === target) detail.value = result
   } catch {
-    detail.value = null
+    // 请求层统一提示，读取失败时不恢复旧操作。
   } finally {
-    loading.value = false
+    if (token === generation) loading.value = false
   }
 }
 
@@ -347,98 +339,91 @@ function openVersion(targetNo) {
   router.push({ name: 'PurchaseOrderDetail', params: { purchaseNo: targetNo } })
 }
 
-function businessVersion() {
-  return order.value?.businessVersion ?? null
+let pendingForm
+
+function closeForms() {
+  pendingForm = null
+  rejectVisible.value = procureVisible.value = arriveVisible.value = false
+  supplementTarget.value = null
 }
 
-function openApprove() {
-  approveForm.result = 'APPROVED'
-  approveForm.reason = ''
-  approveVisible.value = true
+// 固定点击操作时的单号、业务版本和请求意图，不能把旧表单提交到新单。
+function beginForm(allowedAction, request, visible) {
+  if (!allowedAction.value) return
+  pendingForm = {
+    purchaseNo: order.value.purchaseNo,
+    businessVersion: order.value.businessVersion,
+    request,
+    allowedAction,
+    visible
+  }
+  if (visible) visible.value = true
+  return pendingForm
 }
 
-async function submitApprove() {
-  if (!approveFormRef.value) return
-  const valid = await approveFormRef.value.validate().catch(() => false)
-  if (!valid) return
-
+async function submitForm(form, send, body, message) {
+  if (!form || form !== pendingForm || form.visible?.value === false || saving.value) return
+  if (!form.allowedAction.value || form.purchaseNo !== purchaseNo.value ||
+    form.businessVersion !== order.value?.businessVersion) {
+    await reload()
+    return
+  }
   saving.value = true
   try {
-    await approvePurchase({
-      requestId: newRequestId('PURAPV'),
-      purchaseNo: purchaseNo.value,
-      businessVersion: businessVersion(),
-      result: approveForm.result,
-      reason: approveForm.reason.trim() || undefined
-    })
-    ElMessage.success(approveForm.result === 'APPROVED' ? '已批准' : '已驳回')
-    approveVisible.value = false
+    await send(form.request({ purchaseNo: form.purchaseNo, businessVersion: form.businessVersion, ...body }))
+    if (form !== pendingForm) return
+    ElMessage.success(message)
     await reload()
+  } catch (error) {
+    if (form === pendingForm && [403, 409].includes(error.code)) await reload()
   } finally {
     saving.value = false
   }
+}
+
+function approve() {
+  const form = beginForm(canApprove, approvalRequest)
+  return submitForm(form, approvePurchase, { result: 'APPROVED' }, '已批准')
+}
+
+function openReject() {
+  rejectReason.value = ''
+  beginForm(canApprove, approvalRequest, rejectVisible)
+}
+
+function submitReject() {
+  const reason = rejectReason.value.trim()
+  if (!reason || !rejectVisible.value || pendingForm?.visible !== rejectVisible) return
+  return submitForm(pendingForm, approvePurchase, { result: 'REJECTED', reason }, '已驳回')
 }
 
 function openProcure() {
   procureForm.description = ''
-  procureVisible.value = true
+  beginForm(canProcure, requestForForm('PURPRO'), procureVisible)
 }
 
-async function submitProcure() {
-  saving.value = true
-  try {
-    await procurePurchase({
-      requestId: newRequestId('PURPRO'),
-      purchaseNo: purchaseNo.value,
-      businessVersion: businessVersion(),
-      description: procureForm.description.trim() || undefined
-    })
-    ElMessage.success('已登记采购')
-    procureVisible.value = false
-    await reload()
-  } finally {
-    saving.value = false
-  }
+function submitProcure() {
+  return submitForm(pendingForm, procurePurchase, {
+    description: procureForm.description.trim() || undefined
+  }, '已登记采购')
 }
 
 function openArrive() {
   arriveForm.remark = ''
-  arriveVisible.value = true
+  beginForm(canArrive, requestForForm('PURARR'), arriveVisible)
 }
 
-async function submitArrive() {
-  saving.value = true
-  try {
-    await arrivePurchase({
-      requestId: newRequestId('PURARR'),
-      purchaseNo: purchaseNo.value,
-      businessVersion: businessVersion(),
-      remark: arriveForm.remark.trim() || undefined
-    })
-    ElMessage.success('已登记到货，已通知原申请维修员领用')
-    arriveVisible.value = false
-    await reload()
-  } finally {
-    saving.value = false
-  }
+function submitArrive() {
+  return submitForm(pendingForm, arrivePurchase, {
+    remark: arriveForm.remark.trim() || undefined
+  }, order.value?.currentReceiverId != null ? '已登记到货，已通知当前领用责任人' : '已登记到货，待指定领用责任人')
 }
 
 function onSupplement(attachment) {
-  supplementTarget.value = attachment
+  if (canSupplement(attachment)) supplementTarget.value = attachment
 }
 
-async function onUploaded() {
-  supplementTarget.value = null
-  await reload()
-}
-
-// 版本历史里切换版本时路由参数变化，需要重新拉取该版本详情。
-watch(purchaseNo, () => {
-  supplementTarget.value = null
-  reload()
-})
-
-reload()
+watch(purchaseNo, reload, { immediate: true })
 </script>
 
 <style scoped>

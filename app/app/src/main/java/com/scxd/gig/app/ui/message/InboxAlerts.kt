@@ -2,6 +2,8 @@ package com.scxd.gig.app.ui.message
 
 import android.app.NotificationManager
 import android.media.AudioManager
+import com.scxd.gig.app.core.constant.Perm
+import com.scxd.gig.app.data.model.UserVo
 import com.scxd.gig.app.data.model.MessageDto
 import com.scxd.gig.app.data.model.TodoDto
 import com.scxd.gig.app.data.repository.InboxSnapshot
@@ -75,14 +77,31 @@ internal data class InboxHistory(
             }
             if (todos != null && fresh.isNotEmpty()) return InboxAlert("有新的待办", fresh.first())
         }
-        if (unread.any { it.receiptType == null && messages?.includes(it.createdAt, it.messageNo) == false }) {
-            return InboxAlert("有新的站内消息")
+        // 仅单条新消息可直达，多条汇总时不替用户挑选或标读其中一条。
+        val freshMessages = unread.filter {
+            it.receiptType == null && messages?.includes(it.createdAt, it.messageNo) == false
         }
-        return null
+        if (freshMessages.isEmpty()) return null
+        return InboxAlert("有新的站内消息", message = freshMessages.singleOrNull())
     }
 }
 
-internal data class InboxAlert(val title: String, val task: TodoDto? = null)
+internal data class InboxAlert(val title: String, val task: TodoDto? = null, val message: MessageDto? = null)
+
+/** 仅检查入口权限，单据范围和当前状态仍由详情接口核实。 */
+internal fun messageOpenHint(user: UserVo?, bizType: String?, bizNo: String?): String? {
+    if (bizNo.isNullOrBlank()) return "该消息未关联单据"
+    val permission = when (bizType) {
+        "DEBUG" -> Perm.DEBUG_DETAIL
+        "REPAIR" -> Perm.REPAIR_DETAIL
+        "PURCHASE" -> Perm.PURCHASE_DETAIL
+        else -> return "暂不支持打开该类单据"
+    }
+    return if (user?.hasPermission(permission) == true) null else "没有权限查看该消息关联的单据"
+}
+
+internal fun MessageDto.readTarget(user: UserVo?): String? =
+    messageNo?.takeIf { it.isNotBlank() && unread && user?.hasPermission(Perm.MESSAGE_READ) == true }
 
 /** 只存服务和账号对应的去重进度，不落盘会话、标题或业务内容。 */
 internal fun inboxKey(base: String, userId: Long): UUID =

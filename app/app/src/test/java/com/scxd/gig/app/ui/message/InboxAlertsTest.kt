@@ -2,6 +2,8 @@ package com.scxd.gig.app.ui.message
 
 import android.app.NotificationManager
 import android.media.AudioManager
+import com.scxd.gig.app.core.constant.Perm
+import com.scxd.gig.app.data.model.UserVo
 import com.scxd.gig.app.data.model.MessageDto
 import com.scxd.gig.app.data.model.PageResult
 import com.scxd.gig.app.data.model.TodoDto
@@ -106,7 +108,7 @@ class InboxAlertsTest {
         assertFalse(task.awaitingReceipt)
         assertEquals(task, known.alert(snapshot(task, null))?.task)
         val data = InboxSnapshot(messages = PageResult(listOf(message)))
-        assertEquals(InboxAlert("有新的站内消息"), known.alert(data, checkTodos = false))
+        assertEquals(InboxAlert("有新的站内消息", message = message), known.alert(data, checkTodos = false))
         assertNull(known.advance(data).alert(data))
     }
 
@@ -182,13 +184,42 @@ class InboxAlertsTest {
         val failed = snapshot(null, reminder).copy(
             receiptsVerified = false, messages = PageResult(listOf(ordinary, reminder))
         )
-        assertEquals(InboxAlert("有新的站内消息"), known.alert(failed))
+        assertEquals(InboxAlert("有新的站内消息", message = ordinary), known.alert(failed))
         val updated = known.advance(failed)
         assertNull(updated.alert(failed))
         assertEquals(known.receiptMessages, updated.receiptMessages)
         assertEquals(repair, updated.alert(snapshot(message = reminder))?.task)
         assertNull(updated.alert(snapshot(null, reminder)))
         val oldReminder = known.advance(snapshot(message = reminder))
-        assertEquals(InboxAlert("有新的站内消息"), oldReminder.alert(failed.copy(todos = null)))
+        assertEquals(InboxAlert("有新的站内消息", message = ordinary), oldReminder.alert(failed.copy(todos = null)))
+    }
+
+    @Test
+    fun `单条新消息携带原单，多条汇总不标读，催办优先`() {
+        val known = InboxHistory().advance(snapshot())
+        val first = MessageDto("M3", bizType = "PURCHASE", bizNo = "P1", createdAt = "08:20")
+        val second = first.copy(messageNo = "M4", bizNo = "P2")
+        val many = snapshot(null, first).copy(messages = PageResult(listOf(first, second)))
+        assertEquals(InboxAlert("有新的站内消息"), known.alert(many))
+        assertEquals(first, known.advance(snapshot(null, second)).alert(many)?.message)
+        val mixed = snapshot().copy(messages = PageResult(listOf(first, reminder)))
+        assertEquals(InboxAlert("维修工单仍待接单", repair), known.alert(mixed))
+    }
+
+    @Test
+    fun `已读和详情分别授权，无单号或未知业务只提示`() {
+        val reader = UserVo(userId = 5L, permissionCodes = listOf(Perm.MESSAGE_READ))
+        assertEquals("M1", dispatch.readTarget(reader))
+        assertNull(dispatch.copy(readAt = "08:30").readTarget(reader))
+        assertNull(dispatch.copy(messageNo = " ").readTarget(reader))
+        assertEquals("该消息未关联单据", messageOpenHint(reader, "REPAIR", " "))
+        assertEquals("暂不支持打开该类单据", messageOpenHint(reader, "OTHER", "1"))
+        for ((type, permission) in mapOf("DEBUG" to Perm.DEBUG_DETAIL,
+            "REPAIR" to Perm.REPAIR_DETAIL, "PURCHASE" to Perm.PURCHASE_DETAIL)) {
+            val viewer = reader.copy(permissionCodes = listOf(permission))
+            assertNull(dispatch.readTarget(viewer))
+            assertNull(messageOpenHint(viewer, type, "1"))
+            assertEquals("没有权限查看该消息关联的单据", messageOpenHint(reader, type, "1"))
+        }
     }
 }

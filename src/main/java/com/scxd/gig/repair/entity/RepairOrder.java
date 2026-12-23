@@ -259,6 +259,15 @@ public class RepairOrder {
         }
     }
 
+    /** 到岗照确认和旧版手动开工共用批次流转，改派前未结束的待料仍需单独处理。 */
+    public void startRepair(RepairAssignment assignment, boolean waiting, LocalDateTime now) {
+        if (!status.awaitingStart()) {
+            throw new BusinessConflictException("当前状态不能开工，请刷新维修单");
+        }
+        assignment.start(now, false);
+        transition(waiting ? RepairOrderStatus.PURCHASING : RepairOrderStatus.REPAIRING, null, now);
+    }
+
     /**
      * 发起采购申请：维修暂停等待物料。
      */

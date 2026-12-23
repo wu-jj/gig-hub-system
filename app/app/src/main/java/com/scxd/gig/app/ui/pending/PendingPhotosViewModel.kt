@@ -4,6 +4,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.scxd.gig.app.data.local.PendingPhotoEntity
 import com.scxd.gig.app.data.repository.AttachmentRepository
+import com.scxd.gig.app.data.repository.PhotoRetry
+import com.scxd.gig.app.data.repository.retryMode
 import com.scxd.gig.app.ui.common.Tone
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,11 +33,14 @@ class PendingPhotosViewModel(
         val message: String? = null,
         val messageTone: Tone = Tone.INFO
     ) {
-        val retryableCount: Int
-            get() = records.count { it.syncStatus in PendingPhotoEntity.RETRYABLE }
+        val automaticCount: Int
+            get() = records.count { it.retryMode == PhotoRetry.AUTOMATIC }
+
+        val manualCount: Int
+            get() = records.count { it.retryMode == PhotoRetry.MANUAL }
 
         val rejectedCount: Int
-            get() = records.count { it.syncStatus == PendingPhotoEntity.STATUS_REJECTED }
+            get() = records.count { it.retryMode == PhotoRetry.REJECTED }
     }
 
     private val _state = MutableStateFlow(UiState())
@@ -66,7 +71,7 @@ class PendingPhotosViewModel(
             val summary = attachmentRepository.syncPending()
             val (text, tone) = when {
                 summary.skippedReason != null -> summary.skippedReason to Tone.WARNING
-                summary.total == 0 -> "没有可补传的照片" to Tone.NEUTRAL
+                summary.total == 0 -> "没有可批量同步的照片" to Tone.NEUTRAL
                 summary.confirmed == summary.total ->
                     "已同步 ${summary.confirmed} 张，全部经服务端确认" to Tone.SUCCESS
 
@@ -92,7 +97,7 @@ class PendingPhotosViewModel(
                     "仍未同步：${outcome.reason}" to Tone.WARNING
 
                 is AttachmentRepository.SubmitOutcome.Rejected ->
-                    "照片被服务端拒绝：${outcome.message}" to Tone.DANGER
+                    "照片未同步：${outcome.message}" to Tone.DANGER
             }
             _state.update { it.copy(syncing = false, message = text, messageTone = tone) }
         }
@@ -113,7 +118,7 @@ class PendingPhotosViewModel(
                 it.copy(
                     recovering = false,
                     message = if (result.isSuccess) {
-                        if (photo.record.syncStatus == PendingPhotoEntity.STATUS_REJECTED) {
+                        if (photo.record.retryMode == PhotoRetry.REJECTED) {
                             "已恢复到当前服务，照片保留原拒绝状态"
                         } else {
                             "已恢复到当前服务，请在列表中手动重试"

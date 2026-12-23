@@ -35,7 +35,9 @@ public record RepairOrderDetailDTO(
         @Schema(description = "当前人按实时权限及单据状态可办理的动作")
         List<String> availableActions,
         @Schema(description = "当前经办领导称呼")
-        String currentHandlerName
+        String currentHandlerName,
+        @Schema(description = "当前经办人原可作废，但仍有未处置采购")
+        Boolean voidBlockedByPurchase
 ) {
     public record PurchaseGroup(String groupNo, String purchaseNo, Integer version, PurchaseOrderStatus status) {
     }

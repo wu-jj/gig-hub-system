@@ -33,5 +33,6 @@ data class TodoDto(
     val bizNo: String? = null,
     val status: String? = null,
     val createdAt: String? = null,
-    val closedAt: String? = null
+    val closedAt: String? = null,
+    val repairDispatchedAt: String? = null
 )

@@ -27,9 +27,9 @@ class PendingRequestIdsTest {
     @Test
     fun 采购数量与审批结论变更均视为新请求() {
         val ids = PendingRequestIds<Any>()
-        val item = PurchaseItemRequest("轴承", "6204", 1.0, "个", "更换")
+        val item = PurchaseItemRequest("轴承", "6204", 1, "个", "更换")
         val order = PurchaseApplyRequest("", "WO-01", 1, items = listOf(item))
-        val changed = order.copy(items = listOf(item.copy(quantity = 2.0)))
+        val changed = order.copy(items = listOf(item.copy(quantity = 2)))
         assertNotEquals(ids.forCommand(order), ids.forCommand(changed))
         assertEquals(ids.forCommand(order), ids.forCommand(order.copy(items = listOf(item.copy()))))
         val approval = PurchaseApproveRequest("", "PR-01", 3, "APPROVED")

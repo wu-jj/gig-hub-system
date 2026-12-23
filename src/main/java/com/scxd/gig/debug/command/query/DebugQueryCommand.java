@@ -16,7 +16,7 @@ import java.time.LocalDate;
  * @param productId         产品
  * @param processId         工序
  * @param assigneeId        当前调试员
- * @param keyword           单号或机台号关键词
+ * @param keyword           单号、机台号或名称、产品型号、工序名称关键词
  * @param dispatchedFrom    首次派单日期起（含）
  * @param dispatchedTo      首次派单日期止（含）
  * @param createdFrom       创建日期起（含）
@@ -49,7 +49,7 @@ public record DebugQueryCommand(
         @Schema(description = "当前调试员标识")
         Long assigneeId,
 
-        @Schema(description = "单号或机台号关键词")
+        @Schema(description = "单号、机台号或名称、产品型号、工序名称关键词")
         String keyword,
 
         @Schema(description = "首次派单日期起")

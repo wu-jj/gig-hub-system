@@ -15,7 +15,7 @@ import java.time.LocalDate;
  * @param faultType      故障分类编码
  * @param assigneeId     被派维修员
  * @param urgency        紧急程度
- * @param keyword        单号、机台号或对象名称关键词
+ * @param keyword        单号、机台号、对象编号或名称、故障说明关键词
  * @param dispatchedFrom 报修日期起（含）
  * @param dispatchedTo   报修日期止（含）
  * @param excludeWaitAccept 按主单状态排除待接单，兼容旧版客户端
@@ -44,7 +44,7 @@ public record RepairQueryCommand(
         @Schema(description = "紧急程度：NORMAL/URGENT")
         String urgency,
 
-        @Schema(description = "单号、机台号或对象名称关键词")
+        @Schema(description = "单号、机台号、对象编号或名称、故障说明关键词")
         String keyword,
 
         @Schema(description = "报修日期起")

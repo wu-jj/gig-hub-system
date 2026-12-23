@@ -110,7 +110,7 @@ fun RepairListScreen(
                 .fillMaxSize()
         ) {
             if (mode == WorkerOrderListMode.INBOX) {
-                NoticeBanner("接单后手动开工，拍到岗照开始计时。完工后拍照，再通知主任验收。", Tone.INFO,
+                NoticeBanner("接单后拍到岗照，上传成功后开始计时。完工后拍照，再通知主任验收。", Tone.INFO,
                     Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
             } else {
                 OrderFilters(STATUS_OPTIONS.filter { mode.allowsStatus(it.first) }, state.status, viewModel::onStatusChange)
@@ -199,8 +199,8 @@ private fun RepairOrderCard(
     val status = order.status
     val hint = when {
         participation != null -> participation
-        status == "WAIT_ACCEPT" -> "接单后手动开工，再拍到岗照"
-        status == "ACCEPTED" -> "已接单，等待手动开工"
+        status == "WAIT_ACCEPT" -> "接单后请拍到岗照"
+        status == "ACCEPTED" -> "已接单，拍到岗照开工"
         status == "WAIT_HANDOVER" -> "待交接 · 查看交接安排"
         status == "WAIT_COORDINATION" -> "待协调 · 查看处理进展"
         status == "REPAIRING" -> "到岗、采购与完工拍照"

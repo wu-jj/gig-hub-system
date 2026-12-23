@@ -20,7 +20,7 @@ public record RepairAssignmentDTO(
         @Schema(description = "实际派出时间") LocalDateTime assignedAt,
         @Schema(description = "本人首次回执") String receiptStatus,
         @Schema(description = "本人首次响应时间") LocalDateTime respondedAt,
-        @Schema(description = "手动开工或领导代记开工时间") LocalDateTime startedAt,
+        @Schema(description = "本批次开工时间，含到岗照确认、旧版手动开工或领导代记") LocalDateTime startedAt,
         @Schema(description = "本次参与结束时间") LocalDateTime endedAt,
         @Schema(description = "结束原因") String endReason,
         @Schema(description = "派工状态") String status,

@@ -1,7 +1,9 @@
 package com.scxd.gig.repair.service;
 
 import com.scxd.gig.attachment.repository.AttachmentRepository;
+import com.scxd.gig.audit.enums.AuditBusinessType;
 import com.scxd.gig.audit.service.AuditService;
+import com.scxd.gig.repair.access.RepairPurchaseGuard;
 import com.scxd.gig.repair.access.RepairWorkflowAccess;
 import com.scxd.gig.repair.command.RepairDetailCommand;
 import com.scxd.gig.repair.dto.RepairOrderDetailDTO;
@@ -24,6 +26,7 @@ import org.mockito.ArgumentMatchers;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.data.jpa.domain.Specification;
 
 import java.time.LocalDateTime;
@@ -40,6 +43,7 @@ import static org.springframework.test.util.ReflectionTestUtils.setField;
 class RepairTimingDetailTest {
     @Mock private CurrentOperatorService current;
     @Mock private RepairWorkflowAccess access;
+    @Mock private ObjectProvider<RepairPurchaseGuard> purchaseGuard;
     @Mock private RepairWorkflowQueryService workflow;
     @Mock private RepairOrderRepository orders;
     @Mock private RepairRoundRepository rounds;
@@ -59,6 +63,7 @@ class RepairTimingDetailTest {
         order.confirmSuccess(start.plusMinutes(105));
         var detail = detail(List.of(round(1, 15, 75), round(2, 80, 100)),
                 List.of(waiting(30, 50), waiting(45, 60)));
+        verify(audit).trace(AuditBusinessType.REPAIR, order.getRepairNo());
         var timing = detail.timing();
         assertThat(timing.responseMinutes()).isEqualTo(10L);
         assertThat(timing.repairMinutes()).isEqualTo(80L);
@@ -150,6 +155,7 @@ class RepairTimingDetailTest {
         when(waits.findByRepairNoOrderByStartedAtAscIdAsc(order.getRepairNo())).thenReturn(intervals);
         when(workflow.detailView(eq(order), eq(operator), anyBoolean()))
                 .thenReturn(new RepairWorkflowQueryService.WorkflowView(List.of(), List.of(), List.of(), null));
+        when(access.detailActions(order, List.of(), null)).thenCallRealMethod();
         return service.detail(new RepairDetailCommand(order.getRepairNo()));
     }
 
