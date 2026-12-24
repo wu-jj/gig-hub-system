@@ -49,6 +49,7 @@ class DebugDetailViewModel(
         val error: String? = null,
         val detail: DebugOrderDetailDto? = null,
         val inspectionDraft: InspectionDraft? = null,
+        val feedbackDraft: FeedbackDraft? = null,
         override val pendingPhotos: List<PendingPhotoEntity> = emptyList(),
         val candidates: List<UserAccountDto> = emptyList(),
         override val submitting: Boolean = false,
@@ -63,15 +64,23 @@ class DebugDetailViewModel(
 
         val order: DebugOrderDto? get() = detail?.order
 
+        /** 已拍的佐证须先得到确认，避免反馈提交后转入待处理状态，离线照片无法再补传。 */
+        internal val feedbackPending: Boolean get() = pendingPhotos.any {
+            it.bizType == "DEBUG" && it.bizNo == order?.orderNo && it.ownerUserId == user?.userId &&
+                it.stage == STAGE_FEEDBACK && it.dispatchNo == order?.currentDispatchNo &&
+                it.roundNo == order?.currentRoundNo
+        }
+
         /** 同一人同一派次、轮次拍照回读时才续填。改派、换人、结单均丢弃旧草稿。 */
         internal fun refreshed(fresh: DebugOrderDetailDto, currentUser: UserVo?): UiState {
-            val keepDraft = inspectionDraft != null && user?.userId != null &&
+            val sameTask = user?.userId != null &&
                 user.userId == currentUser?.userId && order?.orderNo == fresh.order?.orderNo &&
                 order?.currentDispatchNo == fresh.order?.currentDispatchNo &&
-                order?.currentRoundNo == fresh.order?.currentRoundNo &&
-                computeDebugActions(fresh, currentUser).inspect
+                order?.currentRoundNo == fresh.order?.currentRoundNo
+            val allowed = computeDebugActions(fresh, currentUser)
             return copy(loading = false, detail = fresh, error = null,
-                inspectionDraft = inspectionDraft.takeIf { keepDraft })
+                inspectionDraft = inspectionDraft.takeIf { sameTask && allowed.inspect },
+                feedbackDraft = feedbackDraft.takeIf { sameTask && allowed.feedback })
         }
     }
 
@@ -151,7 +160,12 @@ class DebugDetailViewModel(
         act(request) { id -> repository.accept(request.copy(requestId = id)) }
     }
 
+    fun editFeedback(draft: FeedbackDraft?) {
+        _state.update { it.copy(feedbackDraft = draft) }
+    }
+
     fun feedback(items: List<String>, description: String) = withOrder(DebugActions::feedback) { order ->
+        if (_state.value.feedbackPending) return@withOrder fail("请先处理本次待同步的准备反馈照")
         if (items.none { it.isNotBlank() } || description.isBlank()) return@withOrder fail("请勾选缺项并填写现场说明")
         val dispatchNo = order.currentDispatchNo
             ?: return@withOrder fail("当前没有派发批次")
@@ -182,8 +196,10 @@ class DebugDetailViewModel(
     fun claim() = withOrder(DebugActions::claim) { order ->
         val roundNo = order.currentRoundNo
             ?: return@withOrder fail("当前没有待检轮次")
+        val dispatchNo = order.currentDispatchNo ?: return@withOrder fail("当前没有送检派次，请刷新")
+        val userId = sessionStore.user?.userId ?: return@withOrder fail("当前账号已切换，请刷新")
         val request = DebugClaimRequest("", orderNo, roundNo, order.businessVersion!!)
-        act(request) { id -> repository.claim(request.copy(requestId = id)) }
+        act(request) { id -> repository.claim(request.copy(requestId = id), dispatchNo, userId) }
     }
 
     /** 主动取消时清空表单，拍照跳转和普通刷新不视为取消。 */
@@ -285,8 +301,14 @@ class DebugDetailViewModel(
             block(requestId).fold(
                 onSuccess = {
                     requestIds.clear()
+                    if (request is DebugClaimRequest && sessionStore.user?.userId != current.user?.userId) {
+                        _state.update { it.copy(submitting = false, message = null) }
+                        load()
+                        return@launch
+                    }
                     _state.update {
-                        it.copy(submitting = false, inspectionDraft = null, message = "操作成功", messageTone = Tone.SUCCESS)
+                        it.copy(submitting = false, inspectionDraft = null, feedbackDraft = null,
+                            message = "操作成功", messageTone = Tone.SUCCESS)
                     }
                     load()
                 },

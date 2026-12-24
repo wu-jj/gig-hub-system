@@ -16,7 +16,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -43,6 +47,7 @@ import com.scxd.gig.app.data.local.PendingPhotoEntity
 import com.scxd.gig.app.data.model.AttachmentDto
 import com.scxd.gig.app.data.repository.AttachmentRepository
 import com.scxd.gig.app.data.repository.PhotoRetry
+import com.scxd.gig.app.data.repository.retakeReason
 import com.scxd.gig.app.data.repository.retryMode
 
 /** 附件按阶段与轮次分组后的结果。 */
@@ -125,7 +130,7 @@ fun AttachmentViewerDialog(
         onDismissRequest = onDismiss,
         title = { Text(Labels.attachmentStage(attachment.stage)) },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -194,8 +199,9 @@ fun AttachmentGroupSection(
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Spacer(Modifier.height(6.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            group.items.take(4).forEach { attachment ->
+        // 同轮补拍全部保留，横向按需加载，后追加的记录也能打开查看原照编号和原因。
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(group.items) { attachment ->
                 AttachmentThumbnail(
                     attachment = attachment,
                     repository = repository,
@@ -203,10 +209,10 @@ fun AttachmentGroupSection(
                 )
             }
         }
-        if (group.items.size > 4) {
+        if (group.items.size > 2) {
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "另有 ${group.items.size - 4} 张，点击上方缩略图查看",
+                text = "左右滑动查看照片，点击查看详情",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -230,7 +236,9 @@ fun PendingPhotoCard(
     repository: AttachmentRepository,
     onRetry: () -> Unit,
     onDiscard: () -> Unit,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    onRetake: (() -> Unit)? = null,
+    retakeLabel: String = "重新拍摄"
 ) {
     var bitmap by remember(record.clientRecordId, record.filePath) {
         mutableStateOf<Bitmap?>(null)
@@ -242,6 +250,21 @@ fun PendingPhotoCard(
 
     val retryMode = record.retryMode
     val rejected = retryMode == PhotoRetry.REJECTED
+    val retakeReason = record.retakeReason
+    var confirmingDiscard by remember(record.clientRecordId) { mutableStateOf(false) }
+    if (confirmingDiscard) {
+        ConfirmDialog(
+            title = "放弃这张本地照片？",
+            message = "放弃将删除这张待同步照片，已上传的原照和其他照片不受影响。",
+            confirmText = "放弃",
+            danger = true,
+            onConfirm = {
+                confirmingDiscard = false
+                if (enabled) onDiscard()
+            },
+            onDismiss = { confirmingDiscard = false }
+        )
+    }
 
     SectionCard {
         Row(verticalAlignment = Alignment.Top) {
@@ -283,7 +306,7 @@ fun PendingPhotoCard(
                         text = when (retryMode) {
                             PhotoRetry.AUTOMATIC -> "待同步"
                             PhotoRetry.MANUAL -> "需手动重试"
-                            PhotoRetry.REJECTED -> "服务端已拒绝"
+                            PhotoRetry.REJECTED -> if (retakeReason == null) "服务端已拒绝" else "需重拍"
                         },
                         tone = if (rejected) Tone.DANGER else Tone.WARNING
                     )
@@ -300,20 +323,31 @@ fun PendingPhotoCard(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (!record.relatedOriginalNo.isNullOrBlank()) {
+                    Text("原照 ${record.relatedOriginalNo} · ${record.supplementReason.orEmpty()}",
+                        style = MaterialTheme.typography.bodySmall)
+                }
                 if (!record.lastError.isNullOrBlank()) {
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = record.lastError,
+                        text = retakeReason ?: record.lastError,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error
                     )
+                }
+                if (retakeReason != null) {
+                    Text(if (onRetake == null) "本单当前阶段或派次不可重拍，请核对原单。"
+                        else "重拍不会删除旧记录，确认新照已同步后再放弃旧记录。",
+                        style = MaterialTheme.typography.bodySmall)
                 }
                 Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (!rejected) {
                         TextButton(onClick = onRetry, enabled = enabled) { Text("重试上传") }
+                    } else if (retakeReason != null && onRetake != null) {
+                        TextButton(onClick = onRetake, enabled = enabled) { Text(retakeLabel) }
                     }
-                    TextButton(onClick = onDiscard, enabled = enabled) { Text("放弃") }
+                    TextButton(onClick = { confirmingDiscard = true }, enabled = enabled) { Text("放弃") }
                 }
             }
         }

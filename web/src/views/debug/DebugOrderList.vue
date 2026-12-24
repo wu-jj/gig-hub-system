@@ -115,7 +115,8 @@
         </el-table-column>
       </el-table>
 
-      <div class="gig-pager">
+      <!-- 等查询返回后再挂载分页器，避免从详情返回时把原页码重置到第一页。 -->
+      <div v-if="total > 0" class="gig-pager">
         <el-pagination
           v-model:current-page="page"
           v-model:page-size="size"

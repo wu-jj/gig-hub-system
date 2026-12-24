@@ -17,6 +17,8 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.async.AsyncRequestTimeoutException;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.multipart.MultipartException;
 
 import java.time.format.DateTimeParseException;
 import java.util.stream.Collectors;
@@ -33,6 +35,21 @@ public class GlobalControllerAdvice {
     @ExceptionHandler(ServiceException.class)
     public Response<String> handle(ServiceException e) {
         return Response.failed(e.getMessage());
+    }
+
+    /** 文件过大时重复发送同一张照片无法解决问题，提示用户重新拍摄。 */
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    public ResponseEntity<Response<String>> handle(MaxUploadSizeExceededException e) {
+        HttpStatus status = HttpStatus.PAYLOAD_TOO_LARGE;
+        return ResponseEntity.status(status).body(Response.warning("上传文件过大，请缩小文件或重新拍摄", status.value()));
+    }
+
+    /** 解析失败发生在控制器之前，照片还没有写入，不应让客户端放弃本地原图。 */
+    @ExceptionHandler(MultipartException.class)
+    public ResponseEntity<Response<String>> handle(MultipartException e) {
+        log.warn("附件上传请求解析失败", e);
+        HttpStatus status = HttpStatus.BAD_REQUEST;
+        return ResponseEntity.status(status).body(Response.warning("附件上传请求解析失败，请保留原图重试，若仍失败请联系管理员", status.value()));
     }
 
     /** 区分对象存储不可用和业务拒绝，避免客户端把可补传照片标记为永久拒绝。 */

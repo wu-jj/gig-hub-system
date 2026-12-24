@@ -166,7 +166,8 @@ record DebugReport(ReportRepository repository, Map<Long, String> shops) {
                         f.getHandledBy(), f.getHandledAt(), f.getResolutionDescription(), f.getReissuedDispatchNo());
             }
             for (DebugRound r : rounds.getOrDefault(no, List.of())) {
-                inspections.add(no, r.getRoundNo(), r.getDispatchNo(), r.getDescription(), person(r.getSubmittedBy(), r.getSubmittedSnapshot()),
+                inspections.add(no, r.getRoundNo(), r.submissionDispatchNo(s.feedback), r.getDescription(),
+                        person(r.getSubmittedBy(), r.getSubmittedSnapshot()),
                         r.getSubmittedAt(), person(r.getClaimedBy(), r.getClaimedSnapshot()), r.getClaimedAt(),
                         person(r.getInspectedBy(), r.getInspectedSnapshot()), r.getInspectedAt(), r.getInspectionResult() == null ? null
                                 : r.getInspectionResult() == InspectionResult.QUALIFIED ? "合格" : "不合格", r.getInspectionRemark(), r.getCorrectionReason());

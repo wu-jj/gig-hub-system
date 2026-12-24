@@ -32,8 +32,10 @@
             <el-table-column label="上班时间" min-width="155">
               <template #default="{ row }">{{ time(row.startAt) }}</template>
             </el-table-column>
-            <el-table-column label="下班时间" min-width="155">
-              <template #default="{ row }">{{ time(row.endAt) }}</template>
+            <el-table-column label="下班时间" min-width="184">
+              <template #default="{ row }">
+                <span v-if="toIsoDate(row.endAt) !== row.shiftDate">次日 </span>{{ time(row.endAt) }}
+              </template>
             </el-table-column>
             <el-table-column label="值班主任" min-width="125">
               <template #default="{ row }">{{ name(row.dutyLeaderId) }}</template>
@@ -87,9 +89,11 @@
       </el-tabs>
     </el-card>
 
-    <el-dialog v-model="visible" :title="dialogTitle" width="540px" :close-on-click-modal="false" destroy-on-close>
-      <el-form label-width="100px" :disabled="saving">
-        <template v-if="tab === 'shifts'">
+    <el-dialog v-model="visible" :title="dialogTitle" width="540px" :close-on-click-modal="false" destroy-on-close
+               :close-on-press-escape="!saving" :show-close="!saving" @close="refreshIfStale">
+      <el-alert v-if="stale" title="该班次记录已更新，请刷新班表后再调整。" type="warning" :closable="false" />
+      <el-form label-width="100px" :disabled="saving || stale">
+        <template v-if="tab === 'shifts' && form.times">
           <el-form-item label="排班人员" required>
             <el-select v-model="form.ids" multiple filterable :disabled="!!form.id" placeholder="可同时选择多人">
               <el-option v-for="p in staff" :key="p.id" :label="label(p)" :value="p.id" />
@@ -105,8 +109,17 @@
             </el-radio-group>
           </el-form-item>
           <el-form-item label="班次时间" required>
-            <el-time-picker v-model="form.times" is-range format="HH:mm" value-format="HH:mm" range-separator="至" />
-            <span v-if="form.times?.[1] < form.times?.[0]" class="gig-muted">下班时间为次日</span>
+            <!-- 独立选取上下班时间，允许夜班选择小于上班时刻的下班时间。 -->
+            <div class="shift-times">
+              <el-time-picker v-model="form.times[0]" format="HH:mm" value-format="HH:mm"
+                              aria-label="上班时间" placeholder="上班时间" :clearable="false" />
+              <span>{{ crossesMidnight(form.times) ? '至次日' : '至' }}</span>
+              <el-time-picker v-model="form.times[1]" format="HH:mm" value-format="HH:mm"
+                              aria-label="下班时间" placeholder="下班时间" :clearable="false" />
+            </div>
+            <span v-if="form.id && form.dates && crossesMidnight(form.times)" class="gig-muted">
+              下班日期 {{ endDate(form.dates, form.times) }}
+            </span>
           </el-form-item>
           <el-form-item label="值班主任" required>
             <el-select v-model="form.dutyLeaderId" filterable>
@@ -124,7 +137,7 @@
             </el-select>
           </el-form-item>
         </template>
-        <template v-else>
+        <template v-else-if="tab === 'lines'">
           <el-form-item label="员工" required>
             <el-select v-model="form.userId" filterable @change="form.leaderId = null">
               <el-option v-for="p in people" :key="p.id" :label="label(p)" :value="p.id" />
@@ -152,8 +165,9 @@
         </template>
       </el-form>
       <template #footer>
-        <el-button :disabled="saving" @click="visible = false">取消</el-button>
-        <el-button type="primary" :loading="saving" @click="save">保存</el-button>
+        <el-button v-if="!stale" :disabled="saving" @click="visible = false">取消</el-button>
+        <el-button v-if="stale" type="primary" @click="visible = false">刷新班表</el-button>
+        <el-button v-else type="primary" :loading="saving" @click="save">保存</el-button>
       </template>
     </el-dialog>
   </div>
@@ -185,6 +199,7 @@ const tab = ref('shifts')
 const loading = ref(false)
 const failed = ref(false)
 const saving = ref(false)
+const stale = ref(false)
 const copying = ref(false)
 const visible = ref(false)
 const form = ref({})
@@ -244,6 +259,7 @@ function preset(type) {
 }
 
 function editShift(row) {
+  stale.value = false
   form.value = row ? {
     ...row, ids: [row.employeeId], dates: row.shiftDate,
     times: [dayjs(row.startAt).format('HH:mm'), dayjs(row.endAt).format('HH:mm')]
@@ -255,30 +271,41 @@ function editShift(row) {
 }
 
 function editLine(row) {
+  stale.value = false
   form.value = row ? { ...row } : {
     workshopId: shop.value, relationType: 'DIRECT', effectiveFrom: toIsoDateTime(dayjs()), status: 'ENABLED'
   }
   visible.value = true
 }
 
+// 控件返回补齐前导零的 HH:mm，显示和保存使用同一个跨日判断。
+const crossesMidnight = times => times[0] && times[1] && times[1] < times[0]
+const endDate = (date, times) => crossesMidnight(times) ? toIsoDate(dayjs(date).add(1, 'day')) : date
+
 // 一条班次占一个实际时间段。跨午夜时仅结束日期加一天，周日夜班仍属于本周。
 function buildShifts(f) {
   const dates = f.id ? [f.dates] : f.dates
-  if (!f.ids.length || !dates?.length || !dates[0] || !f.times || !f.dutyLeaderId || f.times[0] === f.times[1]) return []
+  if (!f.ids.length || !dates?.length || !dates[0] || !f.times[0] || !f.times[1] || !f.dutyLeaderId) return []
   return f.ids.flatMap(employeeId => dates.map(shiftDate => ({
-    id: f.id, employeeId, workshopId: shop.value, shiftDate, shiftType: f.shiftType,
+    id: f.id, version: f.version, employeeId, workshopId: shop.value, shiftDate, shiftType: f.shiftType,
     startAt: shiftDate + 'T' + f.times[0] + ':00',
-    endAt: toIsoDate(dayjs(shiftDate).add(f.times[1] < f.times[0] ? 1 : 0, 'day')) + 'T' + f.times[1] + ':00',
+    endAt: endDate(shiftDate, f.times) + 'T' + f.times[1] + ':00',
     dutyLeaderId: f.dutyLeaderId, attendanceStatus: f.attendanceStatus, substituteId: f.substituteId || null
   })))
 }
 
+// 发生冲突时，关闭弹窗和点击刷新均重新读取班表，不继续显示旧窗口的时间。
+function refreshIfStale() {
+  if (stale.value) load()
+}
+
 async function save() {
-  if (saving.value) return
+  if (saving.value || stale.value) return
   saving.value = true
   try {
     const f = form.value
     if (tab.value === 'shifts') {
+      if (f.times[0] && f.times[0] === f.times[1]) return ElMessage.warning('上下班时间不能相同')
       const items = buildShifts(f)
       if (!items.length) return ElMessage.warning('请选齐人员、日期、起止时间和值班主任')
       if (f.attendanceStatus === 'TRANSFERRED' && !f.substituteId) return ElMessage.warning('调班时请选择代班人')
@@ -291,8 +318,9 @@ async function save() {
     visible.value = false
     ElMessage.success('已保存')
     await load()
-  } catch {
-    // 失败信息由统一请求拦截器展示，保留输入方便更正。
+  } catch (error) {
+    // 版本冲突后必须重新打开新记录，不把新版本号套在旧表单上重试。
+    if (tab.value === 'shifts' && error.code === 409) stale.value = true
   } finally {
     saving.value = false
   }
@@ -318,5 +346,7 @@ onMounted(refresh)
 <style scoped>
 .bar { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
 .bar .el-button + .el-button { margin-left: 0; }
+.shift-times { display: flex; align-items: center; gap: 10px; width: 100%; }
+.shift-times :deep(.el-date-editor.el-input) { flex: 1; min-width: 0; width: 0; }
 .fill { flex: 1; }
 </style>

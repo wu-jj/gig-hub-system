@@ -10,7 +10,7 @@ import com.scxd.gig.exception.ServiceException;
 public enum PreparationStatus {
 
     /**
-     * 未完成：至少存在一项缺项
+     * 未完成：存在缺项，或尚未由主任正式确认
      */
     UNFINISHED,
 

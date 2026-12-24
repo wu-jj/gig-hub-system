@@ -128,8 +128,12 @@ class RepairDetailViewModel(
         reason: String? = null,
         targetUserId: Long? = null,
         scheduleId: Long? = null,
-        exceptionNo: String? = null
+        exceptionNo: String? = null,
+        expectedVersion: Int? = null
     ) = withOrder({ action in it.actions }) { order ->
+        if (action == RepairAction.HANDOVER && expectedVersion != order.businessVersion) {
+            return@withOrder fail("派工信息已变更，请刷新后重新申请交接")
+        }
         val request = RepairWorkflowRequest(
             requestId = "",
             repairNo = repairNo,

@@ -28,10 +28,10 @@
       </el-alert>
 
       <div class="gig-toolbar">
-        <el-select v-model="filters.type" clearable placeholder="消息类型" style="width: 170px" @change="reload">
+        <el-select v-model="filters.type" clearable placeholder="消息类型" style="width: 170px" @change="search">
           <el-option v-for="item in typeOptions" :key="item.value" :label="item.label" :value="item.value" />
         </el-select>
-        <el-select v-model="filters.read" clearable placeholder="已读状态" style="width: 130px" @change="reload">
+        <el-select v-model="filters.read" clearable placeholder="已读状态" style="width: 130px" @change="search">
           <el-option label="未读" :value="false" />
           <el-option label="已读" :value="true" />
         </el-select>
@@ -40,7 +40,7 @@
           clearable
           placeholder="业务单号（精确）"
           style="width: 200px"
-          @keyup.enter="reload"
+          @keyup.enter="search"
         />
         <el-date-picker
           v-model="createdRange"
@@ -49,9 +49,9 @@
           start-placeholder="生成起"
           end-placeholder="生成止"
           style="width: 340px"
-          @change="reload"
+          @change="search"
         />
-        <el-button type="primary" @click="reload">查询</el-button>
+        <el-button type="primary" @click="search">查询</el-button>
         <el-button @click="resetFilters">重置</el-button>
       </div>
 
@@ -120,7 +120,8 @@
         </el-table-column>
       </el-table>
 
-      <div class="gig-pager">
+      <!-- 历史页码要等本次查询返回总数后再交给分页器，避免被零条记录重置为第一页。 -->
+      <div v-if="total > 0" class="gig-pager">
         <el-pagination
           v-model:current-page="page"
           v-model:page-size="size"
@@ -128,7 +129,7 @@
           :total="total"
           layout="total, sizes, prev, pager, next"
           @current-change="reload"
-          @size-change="reload"
+          @size-change="search"
         />
       </div>
     </el-card>
@@ -136,29 +137,24 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onMounted, ref, watch } from 'vue'
+import { useOrderList } from '@/composables/useOrderList'
 import { ElMessage } from 'element-plus'
 import { useAuthStore } from '@/stores/auth'
 import { PERM } from '@/constants/permissions'
 import { MESSAGE_TYPE, PUSH_STATUS, labelOf, optionsOf } from '@/constants/enums'
 import { queryMessages, readMessages, unreadCount } from '@/api/notification'
-import { emptyPage } from '@/api/http'
 import { formatDateTime } from '@/utils/format'
 import StatusTag from '@/components/StatusTag.vue'
 
 const auth = useAuthStore()
-const router = useRouter()
-
-const loading = ref(false)
-const rows = ref([])
-const total = ref(0)
-const page = ref(1)
-const size = ref(10)
+// 仅把已查询的筛选和分页写入当前历史项，返回时按本人权限重新查询消息。
+const {
+  filters, createdRange, page, size, loading, rows, total,
+  reload, search, resetFilters, openOrder
+} = useOrderList(queryMessages, { type: '', read: undefined, bizNo: '' })
 const selected = ref([])
-
-const filters = reactive({ type: '', read: undefined, bizNo: '' })
-const createdRange = ref([])
+watch(rows, () => { selected.value = [] })
 
 const typeOptions = optionsOf(MESSAGE_TYPE)
 
@@ -179,36 +175,7 @@ function canOpen(row) {
 function openBiz(row) {
   const target = BIZ_TARGETS[row.bizType]
   if (!target || !row.bizNo) return
-  router.push({ name: target.name, params: { [target.param]: row.bizNo } })
-}
-
-async function reload() {
-  loading.value = true
-  try {
-    const body = {
-      type: filters.type || undefined,
-      read: filters.read === undefined ? undefined : filters.read,
-      bizNo: filters.bizNo.trim() || undefined,
-      createdFrom: createdRange.value?.[0] || undefined,
-      createdTo: createdRange.value?.[1] || undefined
-    }
-    const result = await queryMessages(body, page.value, size.value)
-    const pageData = result ?? emptyPage()
-    rows.value = pageData.content ?? []
-    total.value = pageData.totalElements ?? 0
-    selected.value = []
-  } finally {
-    loading.value = false
-  }
-}
-
-function resetFilters() {
-  filters.type = ''
-  filters.read = undefined
-  filters.bizNo = ''
-  createdRange.value = []
-  page.value = 1
-  reload()
+  openOrder({ name: target.name, params: { [target.param]: row.bizNo } })
 }
 
 function onSelectionChange(list) {

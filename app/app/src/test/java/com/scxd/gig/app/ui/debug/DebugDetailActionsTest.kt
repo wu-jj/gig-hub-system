@@ -7,6 +7,7 @@ import com.scxd.gig.app.data.model.AttachmentDto
 import com.scxd.gig.app.data.model.DebugFeedbackDto
 import com.scxd.gig.app.data.model.DebugOrderDetailDto
 import com.scxd.gig.app.data.model.DebugOrderDto
+import com.scxd.gig.app.data.model.DebugPrepRecordDto
 import com.scxd.gig.app.data.model.DebugRoundDto
 import com.scxd.gig.app.data.model.UserVo
 import org.junit.Assert.assertEquals
@@ -70,6 +71,58 @@ class DebugDetailActionsTest {
         assertFalse(computeDebugActions(rework, debugger.copy(userId = 6)).productPhoto)
         assertFalse(computeDebugActions(rework, debugger.copy(roles = emptyList())).submit)
         assertFalse(computeDebugActions(rework, debugger.copy(permissionCodes = listOf(Perm.DEBUG_SUBMIT))).productPhoto)
+    }
+
+    @Test
+    fun `新建单自定义已准备项目和原有缺项分别显示，不倒推旧记录`() {
+        val old = DebugPrepRecordDto(items = "刀具")
+        assertEquals(null, old.preparedSummary)
+        assertEquals("未勾选", old.copy(preparedItems = emptyList()).preparedSummary)
+        assertEquals("机台清扫、定制垫片", old.copy(preparedItems = listOf("机台清扫", "定制垫片")).preparedSummary)
+    }
+
+    @Test
+    fun `反馈拍摄后及取消后均保留本派缺项和说明，改派或失去权限清空草稿`() {
+        val form = FeedbackDraft(setOf(DebugPreparationItem.TOOLS), "缺少刀具")
+        val state = DebugDetailViewModel.UiState(detail = rework, user = debugger, feedbackDraft = form)
+        assertTrue(form.canSubmit)
+        assertFalse(form.copy(description = " ").canSubmit)
+        assertFalse(form.copy(selected = emptySet()).canSubmit)
+        val photo = AttachmentDto(attachmentNo = "A", bizType = "DEBUG", bizNo = order.orderNo,
+            stage = STAGE_FEEDBACK, syncStatus = "CONFIRMED", roundNo = 2, dispatchNo = 9, uploaderId = 5)
+        val uploaded = rework.copy(attachments = listOf(photo))
+        assertEquals(form, state.refreshed(rework, debugger).feedbackDraft)
+        assertEquals(form, state.refreshed(uploaded, debugger).feedbackDraft)
+        assertEquals(listOf("产品完工照"), missingDebugPhotos(uploaded))
+        val first = uploaded.copy(order = order.copy(currentRoundNo = 1),
+            rounds = listOf(round.copy(roundNo = 1, reasonType = "FIRST")),
+            attachments = listOf(photo.copy(roundNo = 1)))
+        assertEquals(listOf("工位照", "产品完工照"), missingDebugPhotos(first))
+        assertEquals(null, state.refreshed(rework.copy(order = order.copy(currentDispatchNo = 10)), debugger).feedbackDraft)
+        assertEquals(null, state.refreshed(rework, debugger.copy(userId = 9)).feedbackDraft)
+        assertEquals(null, state.refreshed(rework, debugger.copy(permissionCodes = emptyList())).feedbackDraft)
+        val pending = PendingPhotoEntity("P", "DEBUG", "WO-1", STAGE_FEEDBACK, 2, 9,
+            ownerUserId = 5, shotAt = "2026-12-25T10:00:00", filePath = "photo.jpg")
+        assertTrue(state.copy(pendingPhotos = listOf(pending)).feedbackPending)
+        val actions = computeDebugActions(rework, debugger)
+        assertTrue(actions.canRetake(pending, order))
+        assertFalse(actions.canRetake(pending.copy(dispatchNo = 8), order))
+        assertFalse(actions.copy(feedbackPhoto = false).canRetake(pending, order))
+        assertFalse(state.copy(pendingPhotos = listOf(pending.copy(dispatchNo = 8),
+            pending.copy(roundNo = 1), pending.copy(stage = STAGE_STATION))).feedbackPending)
+    }
+
+    @Test
+    fun `反馈历史按本次反馈的附件编号查看现场照和补拍，不混入产品工位或其他派次照片`() {
+        val original = AttachmentDto(attachmentNo = "A", syncStatus = "CONFIRMED", stage = STAGE_FEEDBACK)
+        val supplement = original.copy(attachmentNo = "B", stage = STAGE_SUPPLEMENT, relatedOriginalNo = "A")
+        val history = listOf(original.copy(attachmentNo = "C", dispatchNo = 5), supplement, original,
+            original.copy(attachmentNo = "D", stage = STAGE_PRODUCT),
+            original.copy(attachmentNo = "E", stage = STAGE_STATION),
+            original.copy(attachmentNo = "F", syncStatus = "PENDING"))
+        val feedback = DebugFeedbackDto(attachmentNos = listOf("A", "B", "A", "D", "E", "F"))
+        assertEquals(listOf(original, supplement), feedback.photos(history))
+        assertTrue(DebugFeedbackDto().photos(history).isEmpty())
     }
 
     @Test
@@ -191,6 +244,7 @@ class DebugDetailActionsTest {
         assertFalse(computeDebugActions(waiting, inspector).inspect)
         assertFalse(computeDebugActions(waiting, inspector.copy(roles = listOf(Roles.DEBUGGER))).claim)
         assertFalse(computeDebugActions(waiting.copy(rounds = listOf(round)), inspector).claim)
+        assertFalse(computeDebugActions(waiting.copy(rounds = listOf(submitted.copy(dispatchNo = 8))), inspector).claim)
         assertFalse(computeDebugActions(waiting.copy(rounds = listOf(submitted.copy(roundNo = 1))), inspector).claim)
 
         val mine = waiting.copy(rounds = listOf(submitted.copy(claimedBy = inspector.userId)))

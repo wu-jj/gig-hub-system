@@ -3,6 +3,7 @@ package com.scxd.gig.debug.repository;
 import com.scxd.gig.debug.command.query.InspectionPoolCommand;
 import com.scxd.gig.debug.entity.DebugOrder;
 import com.scxd.gig.debug.entity.DebugRound;
+import com.scxd.gig.debug.enums.DebugOrderStatus;
 import jakarta.persistence.LockModeType;
 import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Root;
@@ -27,7 +28,7 @@ public interface DebugRoundRepository extends JpaRepository<DebugRound, Long>, J
 
     Optional<DebugRound> findByOrderNoAndRoundNo(String orderNo, Integer roundNo);
 
-    /** 上传与送检统一按主单、轮次的顺序加锁，重派沿用原轮，当前派次取自主单。 */
+    /** 上传、送检、领取和判定统一按主单、轮次的顺序加锁。 */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     Optional<DebugRound> findForUpdateByOrderNoAndRoundNo(String orderNo, Integer roundNo);
 
@@ -50,28 +51,31 @@ public interface DebugRoundRepository extends JpaRepository<DebugRound, Long>, J
 
     /**
      * 本车间待检池：只返回已送检且当前轮尚未判定的轮次。
-     * 池中包含未领取任务与本人已领取任务，其他人已领取项退出可领取范围。
+     * 车间主任只读全车间。检验员无论传入何种筛选值，都只能看未领取和本人领取的轮次。
      *
-     * @param workshopId 车间范围，超级管理员为 null 表示全厂
-     * @param operatorId 当前检验员
+     * @param workshopId 当前用户所属车间
+     * @param operatorId 当前用户标识
+     * @param directorView 由服务端按当前角色和使用端确定的主任只读范围
      * @param command    筛选条件
      */
-    default Specification<DebugRound> toPoolSpecification(Long workshopId, Long operatorId, InspectionPoolCommand command) {
+    default Specification<DebugRound> toPoolSpecification(Long workshopId, Long operatorId, boolean directorView,
+                                                          InspectionPoolCommand command) {
         return (root, query, builder) -> {
             List<Predicate> predicates = new ArrayList<>();
             predicates.add(builder.isNotNull(root.get("submittedAt")));
             predicates.add(builder.isNull(root.get("inspectionResult")));
-            predicates.add(root.get("orderNo").in(orderNoSubquery(query, builder, workshopId, command)));
+            predicates.add(root.get("orderNo").in(orderNoSubquery(query, builder, root, workshopId, command)));
 
-            String claimState = null == command ? null : command.claimState();
-            if (StringUtils.hasText(claimState) && "UNCLAIMED".equalsIgnoreCase(claimState.trim())) {
+            if (!directorView) {
+                predicates.add(builder.or(builder.isNull(root.get("claimedBy")), builder.equal(root.get("claimedBy"), operatorId)));
+            }
+            String claimState = command == null || command.claimState() == null ? "" : command.claimState().trim();
+            if ("UNCLAIMED".equalsIgnoreCase(claimState)) {
                 predicates.add(builder.isNull(root.get("claimedBy")));
-            } else if (StringUtils.hasText(claimState) && "MINE".equalsIgnoreCase(claimState.trim())) {
+            } else if ("MINE".equalsIgnoreCase(claimState)) {
                 predicates.add(builder.equal(root.get("claimedBy"), operatorId));
-            } else {
-                predicates.add(builder.or(
-                        builder.isNull(root.get("claimedBy")),
-                        builder.equal(root.get("claimedBy"), operatorId)));
+            } else if ("CLAIMED".equalsIgnoreCase(claimState)) {
+                predicates.add(builder.isNotNull(root.get("claimedBy")));
             }
 
             if (null != command) {
@@ -92,18 +96,19 @@ public interface DebugRoundRepository extends JpaRepository<DebugRound, Long>, J
     }
 
     /**
-     * 待检池的车间与基础资料范围通过主单子查询收敛，避免轮次表持有主单外键关联。
+     * 同时核对车间、主单状态和当前轮，排除已作废的主单和已经转入下一轮的历史记录。
      */
     private static Subquery<String> orderNoSubquery(jakarta.persistence.criteria.CriteriaQuery<?> query,
                                                     jakarta.persistence.criteria.CriteriaBuilder builder,
+                                                    Root<DebugRound> round,
                                                     Long workshopId,
                                                     InspectionPoolCommand command) {
         Subquery<String> subquery = query.subquery(String.class);
         Root<DebugOrder> order = subquery.from(DebugOrder.class);
         List<Predicate> predicates = new ArrayList<>();
-        if (null != workshopId) {
-            predicates.add(builder.equal(order.get("workshopId"), workshopId));
-        }
+        predicates.add(builder.equal(order.get("workshopId"), workshopId));
+        predicates.add(builder.equal(order.get("status"), DebugOrderStatus.WAIT_INSPECT));
+        predicates.add(builder.equal(order.get("currentRoundNo"), round.get("roundNo")));
         if (null != command) {
             DebugSnapshotFilter.add(predicates, builder, order, command.product(), command.process(), command.machine());
             if (null != command.productId()) {

@@ -36,7 +36,9 @@ export function useOrderList(queryOrders, defaults) {
       createdTo: current.createdRange[1]
     }
     for (const field of Object.keys(defaults)) {
-      body[field] = current.filters[field]?.trim() || undefined
+      // 消息的「未读」值是 false，不能按空字符串处理。
+      const value = current.filters[field]
+      body[field] = typeof value === 'string' ? value.trim() || undefined : value ?? undefined
     }
     loading.value = true
     try {

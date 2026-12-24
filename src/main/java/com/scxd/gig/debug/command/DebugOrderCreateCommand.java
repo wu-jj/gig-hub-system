@@ -2,7 +2,6 @@ package com.scxd.gig.debug.command;
 
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 
@@ -18,7 +17,8 @@ import java.util.List;
  * @param productId              调试产品
  * @param processId              调试工序
  * @param programDescription     程序调试说明
- * @param preparationItems       未完成准备项，至少一项
+ * @param preparationItems       旧客户端提交的缺项，和已准备项目二选一
+ * @param preparedItems          本次已准备好的项目，空列表表示尚无准备项，保存后仍待主任确认
  * @param preparationDescription 准备说明，明确缺什么、需要处理什么
  * @param expectedAt             期望完成时间，选填
  * @param remark                 派单备注，选填
@@ -48,9 +48,11 @@ public record DebugOrderCreateCommand(
         @Size(max = 1000, message = "程序调试说明长度不能超过 1000")
         String programDescription,
 
-        @Schema(description = "未完成准备项：机台清扫、机台可作业、刀具、夹具、其他物品")
-        @NotEmpty(message = "准备未完成时至少记录一项缺项")
+        @Schema(description = "原客户端的准备缺项，不能与 preparedItems 同传")
         List<String> preparationItems,
+
+        @Schema(description = "已准备项目，含自定义项目。仅保存进度，不直接派单")
+        List<String> preparedItems,
 
         @Schema(description = "准备说明")
         @NotBlank(message = "准备说明不能为空")

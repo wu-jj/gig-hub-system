@@ -12,6 +12,7 @@ import java.time.LocalDate;
  * @param repairNo      关联维修单号
  * @param groupNo       采购组号
  * @param requesterId   申请维修员
+ * @param approverId    作出批准或驳回决定的审批人
  * @param itemKeyword   物品名称或规格关键词
  * @param keyword       采购号、组号或维修单号关键词
  * @param submittedFrom 申请日期起（含）
@@ -31,6 +32,9 @@ public record PurchaseQueryCommand(
 
         @Schema(description = "申请维修员标识")
         Long requesterId,
+
+        @Schema(description = "审批人标识")
+        Long approverId,
 
         @Schema(description = "物品名称或规格关键词")
         String itemKeyword,

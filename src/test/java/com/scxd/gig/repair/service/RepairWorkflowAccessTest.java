@@ -56,6 +56,17 @@ class RepairWorkflowAccessTest {
     }
 
     @Test
+    @DisplayName("接单前可拒接，接单后未到岗和返工时只允许交接，不再允许拒接")
+    void handoverReplacesDeclineAfterAcceptance() {
+        assertThat(actions(WORKER)).contains("DECLINE").doesNotContain("HANDOVER");
+        main.accept(NOW);
+        order.transition(RepairOrderStatus.ACCEPTED, 3L, NOW);
+        assertThat(actions(WORKER)).contains("HANDOVER").doesNotContain("DECLINE");
+        order.transition(RepairOrderStatus.REWORKING, 3L, NOW);
+        assertThat(actions(WORKER)).contains("HANDOVER").doesNotContain("DECLINE");
+    }
+
+    @Test
     @DisplayName("拒接已结束本人批次，不能再次点击交接；协助待协调时仍可发起交接")
     void declineReleasesButAssistanceRetainsWorker() {
         order.transition(RepairOrderStatus.WAIT_COORDINATION, 4L, NOW);

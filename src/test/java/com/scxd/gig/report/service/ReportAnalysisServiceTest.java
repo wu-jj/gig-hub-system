@@ -119,7 +119,7 @@ class ReportAnalysisServiceTest {
     }
 
     @Test
-    @DisplayName("产线、机台、产品、工序、说明和首派工号组合筛选，改派后仍归首派人")
+    @DisplayName("组合筛选后仍按首派人统计，旧单导出按第 2 批送检、第 1 批反馈，重派不增单")
     void debugFilters() {
         var line = new ProductionLine();
         line.setId(1L);
@@ -134,12 +134,24 @@ class ReportAnalysisServiceTest {
         when(data.workshops(SCOPE)).thenReturn(Map.of(5L, "一车间"));
         when(data.lines(SCOPE)).thenReturn(Map.of(1L, line));
         when(data.debug(any(), eq(SCOPE))).thenReturn(List.of(first, second));
-        when(data.dispatches(anyList())).thenReturn(Map.of("D-1", List.of(dispatch("D-1", 1, 7L)), "D-2", List.of(other)));
+        when(data.dispatches(anyList())).thenReturn(Map.of("D-1", List.of(dispatch("D-1", 1, 7L),
+                dispatch("D-1", 2, 8L)), "D-2", List.of(other)));
+        var feedback = DebugFeedback.of("F1", "D-1", 1, 1, "夹具", "缺夹具", 7L, PERSON, START.plusDays(1), "op");
+        feedback.markHandled(2L, START.plusDays(2), "重新派发", 2);
+        when(data.feedbacks(anyList())).thenReturn(Map.of("D-1", List.of(feedback)));
+        var oldRound = DebugRound.of("D-1", 1, 1, RoundReasonType.FIRST, null, null, null, "op");
+        oldRound.submit(1, 8L, "其他人", START.plusDays(2).plusMinutes(2), null);
+        when(data.inspections(List.of("D-1"))).thenReturn(Map.of("D-1", List.of(oldRound)));
         var q = new ReportQuery("DEBUG", START.toLocalDate(), START.toLocalDate(), "DAY", 5L,
                 "l-15", "机床", "a01", "型号", "工序", null, null, "程序", null, null, null, 1);
         var result = analysis.analyze(q, Set.of(5L, 6L), START.plusDays(3), true);
         assertThat(result.report().rows()).extracting(Row::no).containsExactly("D-1");
+        value(result, "TOTAL", "1");
+        value(result, "FEEDBACK_COUNT", "1");
         assertThat(sheet(result, "调试单").rows()).hasSize(1);
+        assertThat(sheet(result, "调试检验").rows()).singleElement().satisfies(row -> assertThat(row).startsWith("D-1", 1, 2));
+        assertThat(sheet(result, "准备反馈").rows()).singleElement().satisfies(row -> assertThat(row).startsWith("D-1", "F1", 1, 1));
+        assertThat(oldRound.getDispatchNo()).isOne();
         verify(data).debug(q, SCOPE);
     }
 

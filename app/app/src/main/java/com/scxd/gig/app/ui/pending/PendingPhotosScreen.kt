@@ -52,6 +52,7 @@ import com.scxd.gig.app.ui.common.Tone
 fun PendingPhotosScreen(
     viewModel: PendingPhotosViewModel,
     attachmentRepository: AttachmentRepository,
+    onOpenOrder: (String, String) -> Unit,
     onBack: () -> Unit
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -144,7 +145,9 @@ fun PendingPhotosScreen(
                             enabled = !state.syncing,
                             repository = attachmentRepository,
                             onRetry = { viewModel.retry(record) },
-                            onDiscard = { viewModel.discard(record) }
+                            onDiscard = { viewModel.discard(record) },
+                            onRetake = { onOpenOrder(record.bizType, record.bizNo) },
+                            retakeLabel = "去原单重拍"
                         )
                     }
                 }

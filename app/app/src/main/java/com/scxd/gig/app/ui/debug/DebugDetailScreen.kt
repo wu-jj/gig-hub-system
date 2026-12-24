@@ -15,6 +15,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -56,6 +57,7 @@ import com.scxd.gig.app.ui.common.SupplementDialog
 import com.scxd.gig.app.ui.common.Tone
 import com.scxd.gig.app.ui.common.groupAttachments
 import com.scxd.gig.app.ui.common.rememberPhotoCaptureLauncher
+import com.scxd.gig.app.ui.common.retakeRequest
 
 /** 原单与本轮凭证优先，底部入口沿用当前批次和轮次的权限判断。 */
 @Composable
@@ -72,7 +74,7 @@ fun DebugDetailScreen(
 
     var permissionDenied by remember { mutableStateOf(false) }
 
-    var showFeedback by remember(order?.orderNo, order?.currentDispatchNo, order?.currentRoundNo) { mutableStateOf(false) }
+    val feedbackDraft = state.feedbackDraft
     var showSubmit by remember(order?.orderNo, order?.currentDispatchNo, order?.currentRoundNo) { mutableStateOf(false) }
     var showVoid by remember(order?.orderNo, order?.businessVersion) { mutableStateOf(false) }
     var showCorrection by remember(order?.orderNo, order?.businessVersion) { mutableStateOf(false) }
@@ -129,8 +131,10 @@ fun DebugDetailScreen(
         bottomBar = {
             if (order != null && state.error == null) ActionBar {
                 if (actions.feedback) {
-                    OutlinedButton(onClick = { showFeedback = true }, enabled = enabled,
-                        modifier = Modifier.weight(1f)) { Text("现场反馈") }
+                    OutlinedButton(onClick = {
+                        viewModel.consumeMessage()
+                        viewModel.editFeedback(feedbackDraft?.copy(editing = true) ?: FeedbackDraft())
+                    }, enabled = enabled, modifier = Modifier.weight(1f)) { Text("现场反馈") }
                 }
                 // 待同步照片不视为已提交，主按钮先引导补齐本轮凭证。
                 val primary: Pair<String, () -> Unit>? = when {
@@ -200,7 +204,9 @@ fun DebugDetailScreen(
                         )
                         if (order.status == "PENDING_PREP" && order.firstDispatchedAt == null) {
                             detail.prepRecords.maxByOrNull { it.confirmedAt.orEmpty() }?.let {
-                                LabeledValue("准备缺项", listOfNotNull(it.items, it.description).joinToString(" · "))
+                                it.preparedSummary?.let { items -> LabeledValue("已准备项目", items) }
+                                LabeledValue("准备缺项", it.items?.ifBlank { "无" })
+                                if (!it.description.isNullOrBlank()) LabeledValue("准备说明", it.description)
                             }
                         }
                         if (!order.programDescription.isNullOrBlank()) LabeledValue("程序说明", order.programDescription)
@@ -301,7 +307,12 @@ fun DebugDetailScreen(
                             )
                             Spacer(Modifier.height(8.dp))
                             state.pendingPhotos.forEach { record ->
+                                val retake = if (actions.canRetake(record, order)) {
+                                    val watermark = if (record.stage == STAGE_SUPPLEMENT) machineCode else record.machineCode
+                                    record.retakeRequest(state.user?.userId, watermark = watermark)
+                                } else null
                                 PendingPhotoCard(
+                                    onRetake = retake?.let { { capture(it) } },
                                     record = record,
                                     enabled = !state.submitting && !state.loading && !state.uploading,
                                     repository = attachmentRepository,
@@ -348,7 +359,7 @@ fun DebugDetailScreen(
                         SectionCard(title = "现场准备反馈") {
                             detail.feedbacks.forEachIndexed { index, feedback ->
                                 if (index > 0) SectionDivider()
-                                FeedbackBlock(feedback)
+                                FeedbackBlock(feedback, detail.attachments) { viewing = it }
                             }
                         }
                     }
@@ -375,13 +386,20 @@ fun DebugDetailScreen(
         }
     }
 
-    if (showFeedback && actions.feedback && enabled) {
+    if (feedbackDraft?.editing == true && actions.feedback && enabled) {
         DebugFeedbackDialog(
-            onConfirm = { items, description ->
-                showFeedback = false
-                viewModel.feedback(items, description)
-            },
-            onDismiss = { showFeedback = false }
+            form = feedbackDraft,
+            photoCount = actions.supplementOriginals.count { it.stage == STAGE_FEEDBACK },
+            photoPending = state.feedbackPending,
+            notice = if (permissionDenied) "请在系统设置中允许相机权限" else
+                state.message.takeIf { state.messageTone == Tone.DANGER },
+            onChange = viewModel::editFeedback,
+            onCapture = if (actions.feedbackPhoto) ({
+                permissionDenied = false
+                startCapture(STAGE_FEEDBACK, "准备反馈照", false)
+            }) else null,
+            onConfirm = viewModel::feedback,
+            onDismiss = { viewModel.editFeedback(null) }
         )
     }
 
@@ -550,8 +568,21 @@ private fun DispatchBlock(dispatch: DebugDispatchDto) {
     }
 }
 
+/** 反馈可能在同一轮重派多次，只展示详情接口明确关联的附件。 */
+internal fun DebugFeedbackDto.photos(attachments: List<AttachmentDto>): List<AttachmentDto> {
+    if (attachmentNos.isEmpty()) return emptyList()
+    val confirmed = attachments.filter {
+        it.syncStatus == "CONFIRMED" && it.stage in setOf(STAGE_FEEDBACK, STAGE_SUPPLEMENT)
+    }.associateBy { it.attachmentNo }
+    return attachmentNos.distinct().mapNotNull(confirmed::get)
+}
+
 @Composable
-private fun FeedbackBlock(feedback: DebugFeedbackDto) {
+private fun FeedbackBlock(
+    feedback: DebugFeedbackDto,
+    attachments: List<AttachmentDto>,
+    onOpen: (AttachmentDto) -> Unit
+) {
     Column {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -572,6 +603,12 @@ private fun FeedbackBlock(feedback: DebugFeedbackDto) {
         LabeledValue("说明", feedback.description)
         LabeledValue("反馈人", feedback.feedbackSnapshot.snapshotDisplayName())
         LabeledValue("反馈时间", TimeUtil.display(feedback.feedbackAt))
+        feedback.photos(attachments).forEach { photo ->
+            TextButton(onClick = { onOpen(photo) }) {
+                val title = if (photo.stage == STAGE_SUPPLEMENT) "补拍照" else "准备反馈照"
+                Text("查看$title · ${photo.attachmentNo}")
+            }
+        }
         if (feedback.handled == true) {
             LabeledValue("处理说明", feedback.resolutionDescription)
             LabeledValue("处理时间", TimeUtil.display(feedback.handledAt))
@@ -579,6 +616,10 @@ private fun FeedbackBlock(feedback: DebugFeedbackDto) {
         }
     }
 }
+
+/** 保留自定义项及勾选顺序，区分未勾选和旧记录没有此字段。 */
+internal val DebugPrepRecordDto.preparedSummary: String?
+    get() = preparedItems?.joinToString("、")?.ifBlank { "未勾选" }
 
 @Composable
 private fun PrepRecordBlock(record: DebugPrepRecordDto) {
@@ -588,7 +629,8 @@ private fun PrepRecordBlock(record: DebugPrepRecordDto) {
             style = MaterialTheme.typography.titleSmall
         )
         Spacer(Modifier.height(4.dp))
-        LabeledValue("准备项", record.items)
+        record.preparedSummary?.let { LabeledValue("已准备项目", it) }
+        LabeledValue(if (record.preparedItems == null) "准备项" else "准备缺项", record.items)
         LabeledValue("说明", record.description)
         LabeledValue("确认人", record.confirmedSnapshot.snapshotDisplayName())
         LabeledValue("确认时间", TimeUtil.display(record.confirmedAt))

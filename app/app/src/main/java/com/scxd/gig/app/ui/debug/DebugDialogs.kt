@@ -30,15 +30,27 @@ import com.scxd.gig.app.data.model.DebugDefectRequest
 import com.scxd.gig.app.data.model.DebugRoundDto
 import com.scxd.gig.app.ui.common.FormTextField
 
-/** 现场准备反馈：缺项至少选一项，情况说明必填。 */
+/** 拍摄和取消均会离开弹窗，由原单详情保留填写进度。 */
+data class FeedbackDraft(
+    val selected: Set<DebugPreparationItem> = emptySet(),
+    val description: String = "",
+    val editing: Boolean = true
+) {
+    val canSubmit: Boolean get() = selected.isNotEmpty() && description.isNotBlank()
+}
+
+/** 现场准备反馈至少选择一个缺项，情况说明必填，准备反馈照选填。 */
 @Composable
-fun DebugFeedbackDialog(
+internal fun DebugFeedbackDialog(
+    form: FeedbackDraft,
+    photoCount: Int,
+    photoPending: Boolean,
+    notice: String?,
+    onChange: (FeedbackDraft) -> Unit,
+    onCapture: (() -> Unit)?,
     onConfirm: (List<String>, String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var selected by remember { mutableStateOf(setOf<DebugPreparationItem>()) }
-    var description by remember { mutableStateOf("") }
-    val canSubmit = selected.isNotEmpty() && description.trim().isNotEmpty()
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -54,30 +66,41 @@ fun DebugFeedbackDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                PreparationChecks(selected, enabled = true) { item, checked ->
-                    selected = if (checked) selected + item else selected - item
+                PreparationChecks(form.selected, enabled = true) { item, checked ->
+                    onChange(form.copy(selected = if (checked) form.selected + item else form.selected - item))
                 }
                 Spacer(Modifier.height(8.dp))
                 FormTextField(
-                    value = description,
-                    onValueChange = { description = it },
+                    value = form.description,
+                    onValueChange = { onChange(form.copy(description = it)) },
                     label = "情况说明",
                     required = true,
                     singleLine = false,
                     minLines = 3,
                     maxLength = 1000
                 )
+                if (onCapture != null) {
+                    TextButton(onClick = onCapture) { Text("拍准备反馈照（选填）") }
+                }
+                if (photoCount > 0) Text("本次准备反馈照已同步 $photoCount 张")
+                if (notice != null) Text(notice, color = MaterialTheme.colorScheme.error)
+                if (photoPending) {
+                    Text("准备反馈照尚未同步，处理后可继续填写。")
+                    TextButton(onClick = { onChange(form.copy(editing = false)) }) {
+                        Text("保留草稿，去处理待同步照片")
+                    }
+                }
             }
         },
         confirmButton = {
             TextButton(
                 onClick = {
                     onConfirm(
-                        DebugPreparationItem.entries.filter { it in selected }.map { it.missingItem },
-                        description.trim()
+                        DebugPreparationItem.entries.filter { it in form.selected }.map { it.missingItem },
+                        form.description.trim()
                     )
                 },
-                enabled = canSubmit
+                enabled = form.canSubmit && !photoPending
             ) { Text("提交") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }

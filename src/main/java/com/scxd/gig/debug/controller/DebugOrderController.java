@@ -84,13 +84,13 @@ public class DebugOrderController {
         return Response.success(debugOrderService.submit(command));
     }
 
-    @Operation(summary = "领取待检", description = "首个成功者占有当前轮判定权，其余人当前轮退出可领取范围")
+    @Operation(summary = "领取待检", description = "仅 App 检验员可领取，首个成功者占有当前轮判定权")
     @PostMapping("/order/claim")
     public Response<DebugActionResult> claim(@Valid @RequestBody DebugClaimCommand command) {
         return Response.success(debugOrderService.claim(command));
     }
 
-    @Operation(summary = "提交检验判定", description = "合格结单；不合格至少提交一条完整尺寸明细并新增返工轮，同轮只产生一次有效结论")
+    @Operation(summary = "提交检验判定", description = "仅本轮领取人可在 App 判定。合格结单，不合格须提交尺寸明细并新增返工轮")
     @PostMapping("/order/inspect")
     public Response<DebugActionResult> inspect(@Valid @RequestBody DebugInspectCommand command) {
         return Response.success(debugOrderService.inspect(command));
@@ -126,7 +126,7 @@ public class DebugOrderController {
         return Response.success(debugOrderService.candidates());
     }
 
-    @Operation(summary = "本车间待检池", description = "返回未领取任务与本人已领取任务，其他人已领取项退出可领取范围")
+    @Operation(summary = "本车间待检池", description = "主任在 Web 只读本车间待检进度，检验员查看未领取和本人领取的任务")
     @PostMapping("/inspection/pool")
     public Response<Page<InspectionPoolDTO>> inspectionPool(@Valid @RequestBody Request<InspectionPoolCommand> request) {
         return Response.success(debugOrderService.inspectionPool(request));

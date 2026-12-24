@@ -242,7 +242,8 @@ public class RepairWorkflowAccess {
         }
         switch (status) {
             case WAIT_ACCEPT -> actions.add("DECLINE");
-            case ACCEPTED, REWORKING -> actions.addAll(List.of("START", "DECLINE", "HANDOVER"));
+            // 接单回执已生效，无法继续时只能交接，不能再以拒接结束同一派次。
+            case ACCEPTED, REWORKING -> actions.addAll(List.of("START", "HANDOVER"));
             case REPAIRING, PURCHASING -> actions.addAll(List.of("ASSIST", "HANDOVER"));
             case WAIT_COORDINATION -> actions.add("HANDOVER");
             default -> { /* 交接或验收中的单据等待领导处理。 */ }

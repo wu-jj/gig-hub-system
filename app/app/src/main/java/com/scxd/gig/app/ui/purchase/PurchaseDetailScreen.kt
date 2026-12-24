@@ -53,6 +53,7 @@ import com.scxd.gig.app.ui.common.LoadingBlock
 import com.scxd.gig.app.ui.common.NoticeBanner
 import com.scxd.gig.app.ui.common.PendingPhotoCard
 import com.scxd.gig.app.ui.common.rememberPhotoCaptureLauncher
+import com.scxd.gig.app.ui.common.retakeRequest
 import com.scxd.gig.app.ui.common.ReasonDialog
 import com.scxd.gig.app.ui.common.SectionCard
 import com.scxd.gig.app.ui.common.SectionDivider
@@ -315,7 +316,16 @@ fun PurchaseDetailScreen(
                             )
                             Spacer(Modifier.height(8.dp))
                             state.pendingPhotos.forEach { record ->
+                                val allowed = record.bizType == "PURCHASE" && record.bizNo == order.purchaseNo &&
+                                    record.purchaseVersion != null && record.purchaseVersion == order.version &&
+                                    when (record.stage) {
+                                        STAGE_PURCHASE_EVIDENCE -> actions.evidencePhoto
+                                        STAGE_ARRIVED -> actions.arrivedPhoto
+                                        else -> false
+                                    }
+                                val retake = if (allowed) record.retakeRequest(state.user?.userId) else null
                                 PendingPhotoCard(
+                                    onRetake = retake?.let { { capture(it) } },
                                     record = record,
                                     enabled = !state.submitting && !state.loading && !state.uploading,
                                     repository = attachmentRepository,

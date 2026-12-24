@@ -1,5 +1,8 @@
 server:
   port: 8077
+  tomcat:
+    # 到岗补拍含十个文本项和一张照片。保留有限上限，同时兼容附件接口所有可选字段。
+    max-part-count: 12
   servlet:
     session:
       timeout: 1h

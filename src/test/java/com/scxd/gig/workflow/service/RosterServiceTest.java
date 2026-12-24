@@ -344,6 +344,6 @@ class RosterServiceTest {
 
     private ShiftDTO shift(LocalDateTime time) {
         return new ShiftDTO(1L, 4L, 5L, time.toLocalDate(), "NIGHT", time, time.plusHours(12),
-                2L, "LEAVE", 6L);
+                2L, "LEAVE", 6L, null);
     }
 }

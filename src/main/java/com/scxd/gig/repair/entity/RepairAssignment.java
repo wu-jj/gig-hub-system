@@ -101,15 +101,13 @@ public class RepairAssignment {
         this.status = "ACTIVE";
     }
 
-    /** 已接单后发现无法进场时，保留首次回执，另由异常单记录无法承接的时间。 */
+    /** 仅未回应的派工允许拒接。已接单后即使尚未到岗，也须走交接流程。 */
     public void decline(LocalDateTime now) {
-        if (!isEffective() || startedAt != null) {
-            throw new BusinessConflictException("当前批次不能再拒接");
+        if (!"PENDING".equals(status) || !isEffective() || startedAt != null || respondedAt != null) {
+            throw new BusinessConflictException("当前批次不能再拒接，已接单请申请交接");
         }
-        if (respondedAt == null) {
-            this.receiptStatus = "DECLINED";
-            this.respondedAt = now;
-        }
+        this.receiptStatus = "DECLINED";
+        this.respondedAt = now;
         end(now, "DECLINE");
     }
 

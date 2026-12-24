@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import com.scxd.gig.app.core.util.TimeUtil
 import com.scxd.gig.app.data.model.InspectionPoolBody
 import com.scxd.gig.app.data.model.InspectionPoolDto
 import com.scxd.gig.app.ui.common.DateFilterFields
@@ -14,8 +15,9 @@ import com.scxd.gig.app.ui.common.ListDateGroup
 import com.scxd.gig.app.ui.common.dateRangeError
 import com.scxd.gig.app.ui.common.filterText
 
-/** 送检时间只用于范围查询，不能替代派单日期。 */
-internal fun InspectionPoolDto.dateGroup() = ListDateGroup("首次派单", dispatchDate)
+/** 返工复检可能跨日，待检池与送检筛选、卡片统一按本轮送检时间展示。 */
+internal fun InspectionPoolDto.dateGroup() =
+    ListDateGroup("送检", TimeUtil.parse(submittedAt)?.toLocalDate()?.toString())
 
 @Composable
 internal fun InspectionPoolFilters(filters: InspectionPoolBody, onClose: () -> Unit, apply: (InspectionPoolBody) -> Unit) {

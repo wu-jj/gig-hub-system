@@ -3,6 +3,7 @@ package com.scxd.gig.workflow.service;
 import com.scxd.gig.audit.command.AuditCommand;
 import com.scxd.gig.audit.enums.AuditBusinessType;
 import com.scxd.gig.audit.service.AuditService;
+import com.scxd.gig.exception.BusinessConflictException;
 import com.scxd.gig.exception.ForbiddenException;
 import com.scxd.gig.exception.ServiceException;
 import com.scxd.gig.organization.entity.Workshop;
@@ -115,15 +116,9 @@ public class RosterManagementService {
     /** 使用批次内的最终状态校验调班，避免把另一条正在调出的记录当成冲突。 */
     private List<ShiftDTO> saveBatch(Workshop shop, List<ShiftDTO> items) {
         Set<Long> ids = new HashSet<>();
-        Map<Long, List<ShiftDTO>> byPerson = new HashMap<>();
         for (ShiftDTO dto : items) {
             if (!shop.getId().equals(dto.workshopId()) || (dto.id() != null && !ids.add(dto.id()))) {
                 throw new ServiceException("同一批次不能跨车间或重复修改同一班次");
-            }
-            validateShift(shop, dto);
-            byPerson.computeIfAbsent(dto.employeeId(), k -> new ArrayList<>()).add(dto);
-            if (dto.substituteId() != null) {
-                byPerson.computeIfAbsent(dto.substituteId(), k -> new ArrayList<>()).add(dto);
             }
         }
         Map<Long, EmployeeShiftSchedule> existing = new HashMap<>();
@@ -134,6 +129,20 @@ public class RosterManagementService {
         }
         if (existing.size() != ids.size()) {
             throw new ServiceException("所选班次不存在或不属于当前车间");
+        }
+        // 获得车间写锁后逐条核对原版本，整批通过才开始写入。旧页面没有携带版本时也要求刷新。
+        for (ShiftDTO dto : items) {
+            if (dto.id() != null && !ShiftDTO.versionOf(existing.get(dto.id())).equals(dto.version())) {
+                throw new BusinessConflictException("该班次记录已更新，请刷新后再操作");
+            }
+        }
+        Map<Long, List<ShiftDTO>> byPerson = new HashMap<>();
+        for (ShiftDTO dto : items) {
+            validateShift(shop, dto);
+            byPerson.computeIfAbsent(dto.employeeId(), k -> new ArrayList<>()).add(dto);
+            if (dto.substituteId() != null) {
+                byPerson.computeIfAbsent(dto.substituteId(), k -> new ArrayList<>()).add(dto);
+            }
         }
         for (EmployeeShiftSchedule shift : shifts.overlapping(List.copyOf(byPerson.keySet()),
                 items.stream().map(ShiftDTO::startAt).min(Comparator.naturalOrder()).orElseThrow(),

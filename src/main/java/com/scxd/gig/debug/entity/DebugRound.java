@@ -13,6 +13,7 @@ import jakarta.persistence.Table;
 import lombok.Getter;
 
 import java.time.LocalDateTime;
+import java.util.List;
 
 /**
  * 调试轮次与检验结论。
@@ -35,7 +36,7 @@ public class DebugRound {
     private Integer roundNo;
 
     /**
-     * 本轮产生时的派发批次；原单重派不修改已产生轮次的批次归属。
+     * 送检前记录建轮批次，送检时固化实际派发批次。后续返工或重派不改变已送检轮次。
      */
     @Column(nullable = false)
     private Integer dispatchNo;
@@ -107,18 +108,38 @@ public class DebugRound {
     }
 
     /**
-     * 记录送检。已送检的轮次不重复送检，不重复创建待检项。
+     * 记录送检。现场准备不足可在同轮内重派，批次取自已锁定并校验过的主单。
      */
-    public void submit(Long operatorId, String snapshot, LocalDateTime submittedAt, String description) {
+    public void submit(Integer dispatchNo, Long operatorId, String snapshot, LocalDateTime submittedAt, String description) {
         if (null != this.submittedAt) {
             return;
         }
+        this.dispatchNo = dispatchNo;
         this.submittedBy = operatorId;
         this.submittedSnapshot = snapshot;
         this.submittedAt = submittedAt;
         if (null != description) {
             this.description = description;
         }
+    }
+
+    /**
+     * 历史轮次可能只保存了建轮批次。每次原单重派均记录在对应的现场反馈中，
+     * 只采纳本单本轮送检前已处理的重派，不借用主单最新批次，也不回写原始反馈和轮次。
+     */
+    public Integer submissionDispatchNo(List<DebugFeedback> feedbacks) {
+        if (!isSubmitted()) {
+            return dispatchNo;
+        }
+        int actual = dispatchNo;
+        for (DebugFeedback feedback : feedbacks) {
+            if (orderNo.equals(feedback.getOrderNo()) && roundNo.equals(feedback.getRoundNo())
+                    && Boolean.TRUE.equals(feedback.getHandled()) && feedback.getHandledAt() != null
+                    && !feedback.getHandledAt().isAfter(submittedAt) && feedback.getReissuedDispatchNo() != null) {
+                actual = Math.max(actual, feedback.getReissuedDispatchNo());
+            }
+        }
+        return actual;
     }
 
     /**

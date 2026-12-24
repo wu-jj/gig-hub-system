@@ -66,6 +66,40 @@ class PhotoRetryTest {
     }
 
     @Test
+    fun `网关临时故障可补传，旧版未知异常和请求解析失败只允许原记录手动重试`() {
+        val legacy = record.copy(syncStatus = PendingPhotoEntity.STATUS_REJECTED)
+        for (code in listOf(408, 429, 500, 502, 503, 504)) {
+            val reason = "请求失败（$code）"
+            val failure = ApiException(code, reason).photoUploadFailure()
+            assertEquals(PendingPhotoEntity.STATUS_FAILED, failure.status)
+            assertEquals(PhotoRetry.MANUAL, legacy.copy(lastError = reason).retryMode)
+        }
+        for (reason in listOf("系统未知异常，请联系管理员。", "附件上传请求解析失败，请保留原图重试，若仍失败请联系管理员")) {
+            val failure = ApiException(400, reason).photoUploadFailure()
+            assertEquals(PendingPhotoEntity.STATUS_MANUAL, failure.status)
+            assertEquals(PhotoRetry.MANUAL, legacy.copy(lastError = reason).retryMode)
+            val denied = ApiException(403, reason).photoUploadFailure()
+            assertEquals(PhotoRetry.REJECTED, legacy.copy(lastError = denied.message).retryMode)
+        }
+    }
+
+    @Test
+    fun `仅文件超限损坏等明确的文件问题允许重拍，不改变账号派次或阶段拒绝`() {
+        val rejected = record.copy(syncStatus = PendingPhotoEntity.STATUS_REJECTED)
+        for (code in listOf(413, 415)) {
+            val (status, message) = ApiException(code, "请求失败（$code）").photoUploadFailure()
+            assertEquals(PendingPhotoEntity.STATUS_REJECTED, status)
+            assertEquals(true, rejected.copy(lastError = message).retakeReason?.contains("重新拍摄"))
+        }
+        for (reason in listOf("文件超出服务端允许的大小", "仅支持图片格式的附件", "附件内容不能为空", MISSING_FILE)) {
+            assertEquals(true, rejected.copy(lastError = reason).retakeReason?.contains("重新拍摄"))
+        }
+        for (reason in listOf("版本冲突", "阶段已变", "请求失败（409）", "系统未知异常，请联系管理员。")) {
+            assertEquals(null, rejected.copy(lastError = reason).retakeReason)
+        }
+    }
+
+    @Test
     fun `权限阶段版本和文件大小拒绝在持久化后仍不能重试`() {
         for ((code, reason) in listOf(
             400 to "该阶段不可上传", 400 to "$storageError。", 403 to "无权限",

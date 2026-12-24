@@ -22,7 +22,7 @@ import com.scxd.gig.security.authorization.OperatorContext;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
-/** 工位照和产品照允许追加多张。离线补传沿用拍摄时的派次和轮次，不自动改绑到新任务。 */
+/** 工位照、产品照与反馈照允许追加多张。离线补传沿用拍摄时的派次和轮次，不自动改绑到新任务。 */
 @Component
 @RequiredArgsConstructor
 public class DebugExecutionPhotoHandler implements AttachmentBizHandler {
@@ -35,7 +35,7 @@ public class DebugExecutionPhotoHandler implements AttachmentBizHandler {
     public boolean supports(AttachmentBizType bizType, AttachmentStage stage) {
         return bizType == AttachmentBizType.DEBUG
                 && (stage == AttachmentStage.STATION || stage == AttachmentStage.PRODUCT
-                || stage == AttachmentStage.SUPPLEMENT);
+                || stage == AttachmentStage.FEEDBACK || stage == AttachmentStage.SUPPLEMENT);
     }
 
     @Override
@@ -62,6 +62,9 @@ public class DebugExecutionPhotoHandler implements AttachmentBizHandler {
             stage = originalStage(command, operator, order);
         }
         boolean feedback = stage == AttachmentStage.FEEDBACK;
+        if (feedback && !operator.permissionCodes().contains(100105L)) {
+            throw new ForbiddenException("提交反馈照需要现场准备反馈权限");
+        }
         boolean afterSubmission = supplement && !feedback && order.getStatus() == DebugOrderStatus.WAIT_INSPECT;
         if (!order.getStatus().isExecuting() && !afterSubmission
                 && !(feedback && order.getStatus() == DebugOrderStatus.WAIT_ACCEPT)) {
@@ -85,11 +88,8 @@ public class DebugExecutionPhotoHandler implements AttachmentBizHandler {
     private AttachmentStage originalStage(AttachmentUploadCommand command, OperatorContext operator, DebugOrder order) {
         Attachment original = attachments.findByAttachmentNo(command.relatedOriginalNo().trim())
                 .orElseThrow(() -> new ServiceException("补拍关联的原照不存在"));
-        if (original.getStage() == AttachmentStage.FEEDBACK) {
-            if (!operator.permissionCodes().contains(100105L)) {
-                throw new ForbiddenException("补拍反馈照需要现场准备反馈权限");
-            }
-        } else if (original.getStage() != AttachmentStage.STATION && original.getStage() != AttachmentStage.PRODUCT) {
+        if (original.getStage() != AttachmentStage.FEEDBACK && original.getStage() != AttachmentStage.STATION
+                && original.getStage() != AttachmentStage.PRODUCT) {
             throw new ServiceException("调试补拍只能关联工位照、产品照或反馈照");
         }
         // 旧版补拍未单独提交机台号，始终核对原工位照的机台。

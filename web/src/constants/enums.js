@@ -166,6 +166,18 @@ export const CLIENT_SCOPE = {
   BOTH: { label: '双端' }
 }
 
+// 账号状态：与 UserInfo 的 enabled / deleted 语义一致，软删除优先于启用标记。
+export const ACCOUNT_STATUS = {
+  ENABLED: { label: '启用', type: 'success' },
+  DISABLED: { label: '已停用', type: 'danger' },
+  DELETED: { label: '已停用（已删除）', type: 'info' }
+}
+
+export function accountStatusOf(row) {
+  if (row?.deleted) return 'DELETED'
+  return row?.enabled === false ? 'DISABLED' : 'ENABLED'
+}
+
 // 调试现场反馈的缺项候选，对应需求 FE-07 的建议缺项。
 export const FEEDBACK_ITEMS = ['机台清扫', '机台可作业条件', '刀具', '夹具', '其他调试物品']
 

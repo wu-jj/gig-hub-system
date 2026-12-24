@@ -91,15 +91,18 @@ class RepairLifecycleTest {
     }
 
     @Test
-    @DisplayName("接单后发现机台仍在生产，保留接单时刻和后来无法进场时刻")
-    void laterDeclineKeepsFirstReceipt() {
+    @DisplayName("已承接未到岗不能再拒接，交接保留本人接单时间且不产生到岗时间")
+    void handoverKeepsFirstReceipt() {
         RepairAssignment item = main(order());
         item.accept(NOW);
-        item.decline(NOW.plusMinutes(4));
+        assertThatThrownBy(() -> item.decline(NOW.plusMinutes(4))).isInstanceOf(BusinessConflictException.class);
+        assertThat(item.getEndedAt()).isNull();
+        assertThat(item.getStartedAt()).isNull();
+        item.end(NOW.plusMinutes(4), "HANDOVER");
         assertThat(item.getRespondedAt()).isEqualTo(NOW);
         assertThat(item.getReceiptStatus()).isEqualTo("ACCEPTED");
         assertThat(item.getEndedAt()).isEqualTo(NOW.plusMinutes(4));
-        assertThat(item.getEndReason()).isEqualTo("DECLINE");
+        assertThat(item.getEndReason()).isEqualTo("HANDOVER");
         assertThatThrownBy(() -> item.start(NOW.plusMinutes(6), false)).isInstanceOf(BusinessConflictException.class);
     }
 

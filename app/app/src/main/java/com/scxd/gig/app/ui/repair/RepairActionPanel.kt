@@ -40,7 +40,8 @@ internal fun RepairActionPanel(
     actions: RepairActions,
     user: UserVo?,
     enabled: Boolean,
-    viewModel: RepairDetailViewModel
+    viewModel: RepairDetailViewModel,
+    onHandover: () -> Unit
 ) {
     val order = detail.order ?: return
     val current = detail.currentMain
@@ -50,7 +51,11 @@ internal fun RepairActionPanel(
     var decision by remember(order.businessVersion) { mutableStateOf<RepairAction?>(null) }
 
     fun perform(action: RepairAction) {
-        if (actions.isDirect(action)) viewModel.workflow(action) else decision = action
+        when {
+            action == RepairAction.HANDOVER -> onHandover()
+            actions.isDirect(action) -> viewModel.workflow(action)
+            else -> decision = action
+        }
     }
 
     SectionCard {
@@ -111,6 +116,7 @@ internal fun RepairActionDock(
     enabled: Boolean,
     viewModel: RepairDetailViewModel,
     successNote: String,
+    onHandover: () -> Unit,
     onArrival: () -> Unit,
     onCompletion: () -> Unit,
     onResume: () -> Unit,
@@ -121,7 +127,11 @@ internal fun RepairActionDock(
     val primary = actions.primary
     var rework by remember(order.businessVersion) { mutableStateOf(false) }
     ActionBar {
-        if (RepairAction.DECLINE in actions.actions) {
+        if (actions.showHandover(order.status)) {
+            OutlinedButton(onClick = onHandover, enabled = enabled, modifier = Modifier.weight(1.2f)) {
+                Text("申请交接")
+            }
+        } else if (RepairAction.DECLINE in actions.actions) {
             OutlinedButton(onClick = { viewModel.workflow(RepairAction.DECLINE) },
                 enabled = enabled, modifier = Modifier.weight(1.2f)) { Text(RepairAction.DECLINE.label) }
         }

@@ -1,9 +1,13 @@
 package com.scxd.gig.debug.dto;
 
+import com.scxd.gig.attachment.dto.AttachmentDTO;
 import com.scxd.gig.debug.entity.DebugFeedback;
 import io.swagger.v3.oas.annotations.media.Schema;
 
 import java.time.LocalDateTime;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
 
 /**
  * 现场准备不足反馈响应。反馈内容不可修改，处理结果只追加。
@@ -37,10 +41,12 @@ public record DebugFeedbackDTO(
         @Schema(description = "处理后重派的批次")
         Integer reissuedDispatchNo,
         @Schema(description = "操作流水")
-        String operationNo
+        String operationNo,
+        @Schema(description = "本次反馈的现场照及其补拍编号")
+        List<String> attachmentNos
 ) {
 
-    public static DebugFeedbackDTO of(DebugFeedback feedback) {
+    public static DebugFeedbackDTO of(DebugFeedback feedback, List<AttachmentDTO> attachments) {
         return new DebugFeedbackDTO(
                 feedback.getFeedbackNo(),
                 feedback.getDispatchNo(),
@@ -55,7 +61,31 @@ public record DebugFeedbackDTO(
                 feedback.getHandledAt(),
                 feedback.getResolutionDescription(),
                 feedback.getReissuedDispatchNo(),
-                feedback.getOperationNo()
+                feedback.getOperationNo(),
+                photoNumbers(feedback, attachments)
         );
+    }
+
+    /** 反馈提交即结束本次派发。同一轮重派后仍只关联原批次、原反馈人拍摄的反馈照。 */
+    private static List<String> photoNumbers(DebugFeedback feedback, List<AttachmentDTO> attachments) {
+        Set<String> numbers = new LinkedHashSet<>();
+        for (AttachmentDTO photo : attachments) {
+            boolean sameTask = "DEBUG".equals(photo.bizType()) && feedback.getOrderNo().equals(photo.bizNo())
+                    && feedback.getDispatchNo().equals(photo.dispatchNo()) && feedback.getRoundNo().equals(photo.roundNo());
+            boolean byFeedbackNo = "FEEDBACK".equals(photo.bizType()) && feedback.getFeedbackNo().equals(photo.bizNo());
+            if ((sameTask || byFeedbackNo) && feedback.getFeedbackBy().equals(photo.uploaderId())
+                    && "FEEDBACK".equals(photo.stage()) && "CONFIRMED".equals(photo.syncStatus())) {
+                numbers.add(photo.attachmentNo());
+            }
+        }
+        List<String> originals = List.copyOf(numbers);
+        for (AttachmentDTO photo : attachments) {
+            if ("SUPPLEMENT".equals(photo.stage()) && "CONFIRMED".equals(photo.syncStatus())
+                    && feedback.getFeedbackBy().equals(photo.uploaderId()) && photo.relatedOriginalNo() != null
+                    && originals.contains(photo.relatedOriginalNo())) {
+                numbers.add(photo.attachmentNo());
+            }
+        }
+        return List.copyOf(numbers);
     }
 }

@@ -14,11 +14,10 @@
         </div>
       </template>
 
-      <el-alert type="warning" :closable="false" style="margin-bottom: 12px">
-        <template #title>账号列表只返回登录账号、邮箱与昵称</template>
-        列表接口不返回启用状态、删除标记与授权资料，因此页面无法显示账号当前状态；
-        授权维护中留空的字段表示保持原值，角色未选表示保持原角色。
-        停用账号为软删除且不可恢复，临时停用请在授权维护中关闭启用状态。
+      <el-alert type="info" :closable="false" style="margin-bottom: 12px">
+        <template #title>账号列表展示登录账号、邮箱、昵称与当前账号状态</template>
+        点击「授权维护」可查看该账号当前的授权信息并在此基础上修改，未改动的字段保持原值。
+        停用并删除为软删除且不可恢复，临时停用请在授权维护中将启用状态切换为停用。
       </el-alert>
 
       <div class="gig-toolbar">
@@ -48,11 +47,15 @@
       </div>
 
       <el-table v-loading="loading" :data="rows" border size="small" empty-text="暂无账号">
-        <el-table-column prop="id" label="账号标识" width="90" />
         <el-table-column prop="username" label="登录账号" min-width="140" />
         <el-table-column prop="email" label="邮箱" min-width="200" />
         <el-table-column prop="nickname" label="昵称" min-width="140">
           <template #default="{ row }">{{ row.nickname || '-' }}</template>
+        </el-table-column>
+        <el-table-column label="账号状态" width="150">
+          <template #default="{ row }">
+            <StatusTag :map="ACCOUNT_STATUS" :value="accountStatusOf(row)" />
+          </template>
         </el-table-column>
         <el-table-column label="操作" width="190" fixed="right">
           <template #default="{ row }">
@@ -68,6 +71,7 @@
               v-if="auth.has(PERM.USER_DISABLE)"
               link
               type="danger"
+              :disabled="Boolean(row.deleted)"
               @click="confirmDisable(row)"
             >
               停用并删除
@@ -110,27 +114,61 @@
         <el-descriptions-item label="授权角色">
           {{ (lastAuthority.roles ?? []).join('、') || '-' }}
         </el-descriptions-item>
-        <el-descriptions-item label="启用状态">
-          {{ lastAuthority.enabled ? '启用' : '停用' }}
+        <el-descriptions-item label="账号状态">
+          <StatusTag :map="ACCOUNT_STATUS" :value="accountStatusOf(lastAuthority)" />
         </el-descriptions-item>
       </el-descriptions>
     </el-card>
 
-    <el-dialog v-model="authorityVisible" title="授权维护" width="520px">
-      <el-alert type="info" :closable="false" style="margin-bottom: 12px">
-        账号：{{ currentUser?.username }}（标识 {{ currentUser?.id }}）。留空字段保持原值；
-        选择车间时以车间所属工厂为准；派工类业务角色必须归属车间。
+    <el-dialog v-model="authorityVisible" title="授权维护" width="620px">
+      <el-alert
+        :type="currentUser?.deleted ? 'warning' : 'info'"
+        :closable="false"
+        style="margin-bottom: 12px"
+      >
+        <template #title>
+          账号：{{ currentUser?.username }}
+          <StatusTag
+            :map="ACCOUNT_STATUS"
+            :value="accountStatusOf(currentUser || {})"
+            style="margin-left: 6px"
+          />
+        </template>
+        {{
+          currentUser?.deleted
+            ? '该账号已停用（已删除），仅可查看当前授权信息，不能继续维护。'
+            : '下方展示该账号当前拥有的授权信息并已回填表单，修改后保存；未改动字段保持原值；选择车间时以车间所属工厂为准；派工类业务角色必须归属车间。'
+        }}
       </el-alert>
 
-      <el-form ref="authorityFormRef" :model="authorityForm" label-width="110px">
+      <el-descriptions v-if="currentUser" :column="2" size="small" border>
+        <el-descriptions-item label="工号">{{ currentUser.employeeNo || '-' }}</el-descriptions-item>
+        <el-descriptions-item label="展示称呼">{{ currentUser.displayName || '-' }}</el-descriptions-item>
+        <el-descriptions-item label="所属工厂">{{ factoryName(currentUser.factoryId) }}</el-descriptions-item>
+        <el-descriptions-item label="所属车间">{{ workshopName(currentUser.workshopId) }}</el-descriptions-item>
+        <el-descriptions-item label="可用端">
+          {{ labelOf(CLIENT_SCOPE, currentUser.clientScope) }}
+        </el-descriptions-item>
+        <el-descriptions-item label="授权角色">
+          {{ (currentUser.roleNames ?? []).join('、') || '-' }}
+        </el-descriptions-item>
+      </el-descriptions>
+
+      <el-form
+        ref="authorityFormRef"
+        :model="authorityForm"
+        :disabled="Boolean(currentUser?.deleted)"
+        label-width="110px"
+        style="margin-top: 12px"
+      >
         <el-form-item label="工号">
-          <el-input v-model="authorityForm.employeeNo" maxlength="32" placeholder="留空保持原值" />
+          <el-input v-model="authorityForm.employeeNo" maxlength="32" placeholder="留空清空工号" />
         </el-form-item>
         <el-form-item label="展示称呼">
-          <el-input v-model="authorityForm.displayName" maxlength="64" placeholder="留空保持原值" />
+          <el-input v-model="authorityForm.displayName" maxlength="64" placeholder="留空清空展示称呼" />
         </el-form-item>
         <el-form-item label="所属车间">
-          <el-select v-model="authorityForm.workshopId" clearable placeholder="留空保持原值" style="width: 100%">
+          <el-select v-model="authorityForm.workshopId" placeholder="未归属车间" style="width: 100%">
             <el-option
               v-for="item in workshopOptions"
               :key="item.value"
@@ -142,9 +180,8 @@
         <el-form-item label="所属工厂">
           <el-select
             v-model="authorityForm.factoryId"
-            clearable
             :disabled="authorityForm.workshopId != null"
-            placeholder="留空保持原值"
+            placeholder="未归属工厂"
             style="width: 100%"
           >
             <el-option
@@ -156,7 +193,7 @@
           </el-select>
         </el-form-item>
         <el-form-item label="可用端">
-          <el-select v-model="authorityForm.clientScope" clearable placeholder="留空保持原值" style="width: 100%">
+          <el-select v-model="authorityForm.clientScope" placeholder="未设置" style="width: 100%">
             <el-option
               v-for="item in clientScopeOptions"
               :key="item.value"
@@ -169,8 +206,7 @@
           <el-select
             v-model="authorityForm.roleIds"
             multiple
-            clearable
-            placeholder="不选表示保持原角色"
+            placeholder="请选择授权角色"
             style="width: 100%"
           >
             <el-option
@@ -183,7 +219,6 @@
         </el-form-item>
         <el-form-item label="启用状态">
           <el-radio-group v-model="authorityForm.enabled">
-            <el-radio value="keep">保持原值</el-radio>
             <el-radio value="true">启用</el-radio>
             <el-radio value="false">停用</el-radio>
           </el-radio-group>
@@ -192,7 +227,14 @@
 
       <template #footer>
         <el-button @click="authorityVisible = false">取消</el-button>
-        <el-button type="primary" :loading="saving" @click="submitAuthority">保存</el-button>
+        <el-button
+          v-if="!currentUser?.deleted"
+          type="primary"
+          :loading="saving"
+          @click="submitAuthority"
+        >
+          保存
+        </el-button>
       </template>
     </el-dialog>
 
@@ -228,7 +270,8 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useAuthStore } from '@/stores/auth'
 import { PERM } from '@/constants/permissions'
-import { CLIENT_SCOPE, labelOf, optionsOf } from '@/constants/enums'
+import { ACCOUNT_STATUS, CLIENT_SCOPE, accountStatusOf, labelOf, optionsOf } from '@/constants/enums'
+import StatusTag from '@/components/StatusTag.vue'
 import { disableUser, listRoles, queryUsers, registerUser, updateUserAuthority } from '@/api/account'
 import { listFactories, listWorkshops } from '@/api/organization'
 import { emptyPage } from '@/api/http'
@@ -250,6 +293,7 @@ const lastAuthority = ref(null)
 
 const authorityVisible = ref(false)
 const currentUser = ref(null)
+const authorityBaseline = ref(null)
 const authorityFormRef = ref()
 const authorityForm = reactive({
   employeeNo: '',
@@ -258,7 +302,7 @@ const authorityForm = reactive({
   workshopId: null,
   clientScope: '',
   roleIds: [],
-  enabled: 'keep'
+  enabled: 'true'
 })
 
 const registerVisible = ref(false)
@@ -352,29 +396,54 @@ async function loadOptions() {
 
 function openAuthority(row) {
   currentUser.value = row
-  authorityForm.employeeNo = ''
-  authorityForm.displayName = ''
-  authorityForm.factoryId = null
-  authorityForm.workshopId = null
-  authorityForm.clientScope = ''
-  authorityForm.roleIds = []
-  authorityForm.enabled = 'keep'
+  // 以当前账号信息为基线回填表单；保存时只提交有改动的字段，避免无意义覆盖或触发角色校验。
+  authorityBaseline.value = {
+    employeeNo: row.employeeNo || '',
+    displayName: row.displayName || '',
+    factoryId: row.factoryId ?? null,
+    workshopId: row.workshopId ?? null,
+    clientScope: row.clientScope || '',
+    roleIds: [...(row.roleIds ?? [])].sort((a, b) => a - b),
+    enabled: row.enabled === false ? 'false' : 'true'
+  }
+  authorityForm.employeeNo = authorityBaseline.value.employeeNo
+  authorityForm.displayName = authorityBaseline.value.displayName
+  authorityForm.factoryId = authorityBaseline.value.factoryId
+  authorityForm.workshopId = authorityBaseline.value.workshopId
+  authorityForm.clientScope = authorityBaseline.value.clientScope
+  authorityForm.roleIds = [...authorityBaseline.value.roleIds]
+  authorityForm.enabled = authorityBaseline.value.enabled
   authorityVisible.value = true
 }
 
 async function submitAuthority() {
-  if (!currentUser.value) return
+  if (!currentUser.value || !authorityBaseline.value) return
+  const base = authorityBaseline.value
+  if (!authorityForm.roleIds.length && base.roleIds.length) {
+    ElMessage.warning('至少需要保留一个业务角色')
+    return
+  }
+
   const command = { userId: currentUser.value.id }
-  if (authorityForm.employeeNo.trim()) command.employeeNo = authorityForm.employeeNo.trim()
-  if (authorityForm.displayName.trim()) command.displayName = authorityForm.displayName.trim()
-  if (authorityForm.workshopId != null) {
+  const employeeNo = authorityForm.employeeNo.trim()
+  const displayName = authorityForm.displayName.trim()
+  if (employeeNo !== base.employeeNo) command.employeeNo = employeeNo
+  if (displayName !== base.displayName) command.displayName = displayName
+  if (authorityForm.workshopId != null && authorityForm.workshopId !== base.workshopId) {
     command.workshopId = authorityForm.workshopId
-  } else if (authorityForm.factoryId != null) {
+  } else if (
+    authorityForm.workshopId == null &&
+    authorityForm.factoryId != null &&
+    authorityForm.factoryId !== base.factoryId
+  ) {
     command.factoryId = authorityForm.factoryId
   }
-  if (authorityForm.clientScope) command.clientScope = authorityForm.clientScope
-  if (authorityForm.roleIds.length) command.roleIds = [...authorityForm.roleIds]
-  if (authorityForm.enabled !== 'keep') command.enabled = authorityForm.enabled === 'true'
+  if (authorityForm.clientScope && authorityForm.clientScope !== base.clientScope) {
+    command.clientScope = authorityForm.clientScope
+  }
+  const roleIds = [...authorityForm.roleIds].sort((a, b) => a - b)
+  if (JSON.stringify(roleIds) !== JSON.stringify(base.roleIds)) command.roleIds = roleIds
+  if (authorityForm.enabled !== base.enabled) command.enabled = authorityForm.enabled === 'true'
 
   saving.value = true
   try {

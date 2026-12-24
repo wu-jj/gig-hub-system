@@ -35,7 +35,8 @@ public class DebugPrepRecord {
     private PreparationStatus result;
 
     /**
-     * 准备项目，多选逗号分隔：机台清扫、机台可作业、刀具、夹具、其他物品。
+     * 旧待准备记录按逗号保存缺项，完成记录按逗号保存确认项。
+     * 新版待准备记录用带 preparedItems 属性的 JSON 保存已备项，避免与历史缺项混淆。
      */
     @Column(length = 500)
     private String items;

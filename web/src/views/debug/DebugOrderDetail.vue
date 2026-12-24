@@ -81,7 +81,12 @@
               <StatusTag :map="PREPARATION_STATUS" :value="row.result" />
             </template>
           </el-table-column>
-          <el-table-column prop="items" label="项目" min-width="200" />
+          <el-table-column label="项目" min-width="220">
+            <template #default="{ row }">
+              <span v-if="row.preparedItems">已准备项目：{{ row.preparedItems.join('、') || '暂无' }}</span>
+              <span v-else>{{ row.result === 'COMPLETED' ? '已确认项目' : '当时缺项' }}：{{ row.items || '无' }}</span>
+            </template>
+          </el-table-column>
           <el-table-column prop="description" label="说明" min-width="220" />
           <el-table-column prop="relatedFeedbackNo" label="关联反馈" width="160">
             <template #default="{ row }">{{ row.relatedFeedbackNo || '-' }}</template>
@@ -130,6 +135,9 @@
           <el-table-column prop="dispatchNo" label="批次" width="80" />
           <el-table-column prop="roundNo" label="轮次" width="80" />
           <el-table-column prop="items" label="缺项" min-width="200" />
+          <el-table-column label="反馈照编号" min-width="150">
+            <template #default="{ row }">{{ row.attachmentNos?.join('、') || '无' }}</template>
+          </el-table-column>
           <el-table-column prop="description" label="说明" min-width="200" />
           <el-table-column prop="feedbackSnapshot" label="反馈人" min-width="140" :formatter="(_row, _column, value) => personName(value)" />
           <el-table-column label="反馈时间" width="170">
@@ -596,7 +604,9 @@ async function loadCandidates() {
 }
 
 function goBack() {
-  if (window.history.state?.fromOrderList === 'DebugOrderList') {
+  // 只沿本次站内消息或调试列表的浏览历史返回，直接打开详情仍回调试单列表。
+  const source = window.history.state?.fromOrderList
+  if (['MessageList', 'DebugOrderList'].includes(source) && window.history.state?.back) {
     router.back()
     return
   }
@@ -643,7 +653,9 @@ async function submitAction(formRef, allowed, send, body, message) {
 
 async function openPublish() {
   if (saving.value || !canPublish.value || !(await loadCandidates())) return
-  publishForm.preparationItems = []
+  // 只回填明确记录的已准备项目，不从旧缺项反推。自定义项保留在原准备记录，不替代必备项。
+  const prepared = detail.value.prepRecords?.at(-1)?.preparedItems ?? []
+  publishForm.preparationItems = PREPARATION_ITEMS.filter(item => prepared.includes(item))
   publishForm.preparationDescription = ''
   publishForm.assignType = 'DESIGNATED'
   publishForm.assigneeId = null

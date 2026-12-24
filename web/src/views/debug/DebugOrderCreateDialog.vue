@@ -67,18 +67,20 @@
           placeholder="程序版本、调试要点等，可不填"
         />
       </el-form-item>
-      <el-form-item label="准备缺项" prop="preparationItems">
+      <el-form-item label="已准备项目">
+        <el-checkbox-group v-model="createForm.preparedItems">
+          <el-checkbox v-for="item in PREPARATION_ITEMS" :key="item" :value="item">{{ item }}</el-checkbox>
+        </el-checkbox-group>
         <el-select
-          v-model="createForm.preparationItems"
+          v-model="createForm.customItems"
           multiple
           filterable
           allow-create
           default-first-option
-          placeholder="至少选择一项，可直接输入自定义缺项"
+          placeholder="输入已准备的自定义项目，按回车添加"
           style="width: 100%"
-        >
-          <el-option v-for="item in FEEDBACK_ITEMS" :key="item" :label="item" :value="item" />
-        </el-select>
+        />
+        <el-text type="info">勾选表示已准备完成。保存后仍需确认准备并派发。</el-text>
       </el-form-item>
       <el-form-item label="准备说明" prop="preparationDescription">
         <el-input
@@ -87,7 +89,7 @@
           :rows="3"
           maxlength="500"
           show-word-limit
-          placeholder="说明当前准备不足的情况，提交后进入主任准备待办"
+          placeholder="填写当前准备进度或待处理事项"
         />
       </el-form-item>
       <el-form-item label="期望完成时间">
@@ -118,7 +120,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useAuthStore } from '@/stores/auth'
 import { PERM } from '@/constants/permissions'
-import { FEEDBACK_ITEMS } from '@/constants/enums'
+import { PREPARATION_ITEMS } from '@/constants/enums'
 import { createDebugOrder } from '@/api/debug'
 import { listMachines } from '@/api/organization'
 import { listProcesses, listProducts } from '@/api/catalog'
@@ -143,7 +145,8 @@ const createForm = reactive({
   productId: null,
   processId: null,
   programDescription: '',
-  preparationItems: [],
+  preparedItems: [],
+  customItems: [],
   preparationDescription: '',
   expectedAt: '',
   remark: ''
@@ -153,7 +156,6 @@ const createRules = {
   machineId: [{ required: true, message: '请选择机台', trigger: 'change' }],
   productId: [{ required: true, message: '请选择产品', trigger: 'change' }],
   processId: [{ required: true, message: '请选择工序', trigger: 'change' }],
-  preparationItems: [{ type: 'array', required: true, message: '请至少选择一项缺项', trigger: 'change' }],
   preparationDescription: [{ required: true, whitespace: true, message: '请填写准备说明', trigger: 'blur' }]
 }
 
@@ -215,7 +217,7 @@ async function submitCreate() {
       productId: createForm.productId,
       processId: createForm.processId,
       programDescription: createForm.programDescription.trim() || undefined,
-      preparationItems: createForm.preparationItems,
+      preparedItems: [...new Set([...createForm.preparedItems, ...createForm.customItems.map(item => item.trim()).filter(Boolean)])],
       preparationDescription: createForm.preparationDescription.trim(),
       expectedAt: createForm.expectedAt || undefined,
       remark: createForm.remark.trim() || undefined

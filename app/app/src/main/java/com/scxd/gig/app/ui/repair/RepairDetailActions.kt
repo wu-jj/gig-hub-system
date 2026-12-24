@@ -2,6 +2,7 @@ package com.scxd.gig.app.ui.repair
 
 import com.scxd.gig.app.core.constant.Perm
 import com.scxd.gig.app.core.constant.Roles
+import com.scxd.gig.app.data.local.PendingPhotoEntity
 import com.scxd.gig.app.data.model.AttachmentDto
 import com.scxd.gig.app.data.model.RepairOrderDetailDto
 import com.scxd.gig.app.data.model.UserVo
@@ -46,7 +47,7 @@ internal data class RepairActions(
 ) {
     fun isDirect(action: RepairAction): Boolean = when (action) {
         RepairAction.DECLINE, RepairAction.ASSIST,
-        RepairAction.HANDOVER, RepairAction.ACCEPT_HELPER -> true
+        RepairAction.ACCEPT_HELPER -> true
         RepairAction.END_HELPER -> ownCollaboration
         else -> false
     }
@@ -100,6 +101,9 @@ internal fun repairActions(detail: RepairOrderDetailDto, user: UserVo?): RepairA
     } == 1
     val actions = RepairAction.entries.filter { action ->
         action.name in detail.availableActions && when {
+            // 主修接单后不能再拒接。协作人仍按自己的未确认回执办理，不受主修进度影响。
+            action == RepairAction.DECLINE -> (isAssignee && order.status == "WAIT_ACCEPT") ||
+                detail.helpers.any { it.employeeId == me && it.status == "PENDING" && it.roundNo == roundNo }
             action == RepairAction.REQUEST_CONFIRM -> repairing && current && missing.isEmpty() && !hasOpenWait
             action == RepairAction.CONFIRM -> order.status == "WAIT_CONFIRM" && roundNo != null
             action.requiresIssue -> detail.issuesFor(action).isNotEmpty()
@@ -136,6 +140,29 @@ internal fun repairActions(detail: RepairOrderDetailDto, user: UserVo?): RepairA
         originals = originals
     )
 }
+
+/** 重拍只沿用仍在本人权限范围内的原阶段。交接后即使轮次不变，也不能替旧派次重拍。 */
+internal fun RepairActions.canRetake(record: PendingPhotoEntity, detail: RepairOrderDetailDto): Boolean {
+    val order = detail.order ?: return false
+    if (record.bizType != "REPAIR" || record.bizNo != order.repairNo || record.roundNo == null ||
+        record.roundNo != order.currentRoundNo) return false
+    return when (record.stage) {
+        STAGE_ARRIVAL -> arrivalPhoto && record.dispatchNo == detail.workerPhotoBatch &&
+            record.machineCode == order.machineCode
+        STAGE_COMPLETION -> completionPhoto && record.dispatchNo == detail.workerPhotoBatch
+        STAGE_FAULT -> faultPhoto
+        STAGE_CONFIRM -> confirmPhoto
+        STAGE_SUPPLEMENT -> originals.any {
+            it.attachmentNo == record.relatedOriginalNo && it.dispatchNo == record.dispatchNo &&
+                (it.stage != STAGE_ARRIVAL || record.machineCode == order.machineCode)
+        }
+        else -> false
+    }
+}
+
+/** 固定操作区在接单后提供交接入口，不用到岗照片判断是否已接单。 */
+internal fun RepairActions.showHandover(orderStatus: String?): Boolean =
+    orderStatus in setOf("ACCEPTED", "REWORKING") && RepairAction.HANDOVER in actions
 
 /** 固定操作区只挑选已授权的主要动作，未选中的动作继续在单内办理。 */
 internal val RepairActions.primary: RepairAction?

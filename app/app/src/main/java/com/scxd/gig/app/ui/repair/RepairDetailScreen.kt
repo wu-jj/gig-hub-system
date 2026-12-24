@@ -40,6 +40,7 @@ import com.scxd.gig.app.ui.common.AttachmentGroupSection
 import com.scxd.gig.app.ui.common.AttachmentViewerDialog
 import com.scxd.gig.app.ui.common.ButtonGrid
 import com.scxd.gig.app.ui.common.CaptureRequest
+import com.scxd.gig.app.ui.common.ConfirmDialog
 import com.scxd.gig.app.ui.common.ErrorBlock
 import com.scxd.gig.app.ui.common.GigTopBar
 import com.scxd.gig.app.ui.common.LabeledValue
@@ -55,6 +56,7 @@ import com.scxd.gig.app.ui.common.SupplementDialog
 import com.scxd.gig.app.ui.common.Tone
 import com.scxd.gig.app.ui.common.groupAttachments
 import com.scxd.gig.app.ui.common.rememberPhotoCaptureLauncher
+import com.scxd.gig.app.ui.common.retakeRequest
 import com.scxd.gig.app.ui.debug.OrderFacts
 import com.scxd.gig.app.ui.navigation.Routes
 
@@ -116,6 +118,9 @@ fun RepairDetailScreen(
 
     var successNote by remember(order?.repairNo, order?.currentRoundNo) { mutableStateOf("") }
     val actions = detail?.let { repairActions(it, state.user) } ?: RepairActions()
+    // 主动交接与底部申请共用确认步骤。弹窗期间改派、返工或版本变化，必须重新发起。
+    var showHandover by remember(order?.repairNo, order?.currentRoundNo, order?.currentAssignmentId,
+        order?.businessVersion, state.user?.userId) { mutableStateOf(false) }
     val enabled = !state.submitting && !state.uploading && !state.loading && state.error == null
     Scaffold(
         topBar = {
@@ -126,6 +131,7 @@ fun RepairDetailScreen(
             if (detail != null && state.error == null) {
                 RepairActionDock(detail, actions, enabled, viewModel,
                     successNote = successNote,
+                    onHandover = { showHandover = true },
                     onArrival = { startCapture(STAGE_ARRIVAL, "维修到岗照", true) },
                     onCompletion = { startCapture(STAGE_COMPLETION, "维修完工照", false) },
                     onResume = { showResume = true },
@@ -169,7 +175,8 @@ fun RepairDetailScreen(
                         actions = actions,
                         user = state.user,
                         enabled = enabled,
-                        viewModel = viewModel
+                        viewModel = viewModel,
+                        onHandover = { showHandover = true }
                     )
 
                     if (detail.voidBlockedByPurchase) {
@@ -273,7 +280,11 @@ fun RepairDetailScreen(
                             )
                             Spacer(Modifier.height(8.dp))
                             state.pendingPhotos.forEach { record ->
+                                val retake = if (actions.canRetake(record, detail)) {
+                                    record.retakeRequest(state.user?.userId, machineLabel)
+                                } else null
                                 PendingPhotoCard(
+                                    onRetake = retake?.let { { capture(it) } },
                                     record = record,
                                     enabled = !state.submitting && !state.loading && !state.uploading,
                                     repository = attachmentRepository,
@@ -379,6 +390,20 @@ fun RepairDetailScreen(
                 viewModel.resume(reason)
             },
             onDismiss = { showResume = false }
+        )
+    }
+
+    if (showHandover && enabled && order != null && RepairAction.HANDOVER in actions.actions) {
+        val assignment = detail.currentMain?.assignmentNo?.let { "第 ${it} 派" } ?: "当前派次"
+        ConfirmDialog(
+            title = "申请交接",
+            message = "${order.repairNo} · 第 ${order.currentRoundNo} 轮 · $assignment，确认交由主任安排交接？",
+            confirmText = "确认交接",
+            onConfirm = {
+                showHandover = false
+                viewModel.workflow(RepairAction.HANDOVER, expectedVersion = order.businessVersion)
+            },
+            onDismiss = { showHandover = false }
         )
     }
 

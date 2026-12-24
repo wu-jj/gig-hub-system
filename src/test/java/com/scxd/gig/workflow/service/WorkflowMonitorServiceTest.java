@@ -88,7 +88,7 @@ class WorkflowMonitorServiceTest {
         debug.dispatch(1, 1L, "", now);
         debug.submitForInspect();
         DebugRound round = DebugRound.of("D1", 1, 1, null, null, null, null, null);
-        round.submit(1L, "", now, null);
+        round.submit(1, 1L, "", now, null);
         round.claim(2L, "", now);
         when(data.debugOrders(1L, 5L)).thenReturn(List.of(debug));
         when(data.inspections(List.of("D1"))).thenReturn(List.of(round));

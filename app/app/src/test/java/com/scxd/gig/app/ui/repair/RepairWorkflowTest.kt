@@ -3,6 +3,7 @@ package com.scxd.gig.app.ui.repair
 import com.scxd.gig.app.core.constant.Labels
 import com.scxd.gig.app.core.constant.Perm
 import com.scxd.gig.app.core.constant.Roles
+import com.scxd.gig.app.data.local.PendingPhotoEntity
 import com.scxd.gig.app.data.model.AttachmentDto
 import com.scxd.gig.app.data.model.RepairAssignmentDto
 import com.scxd.gig.app.data.model.RepairExceptionDto
@@ -13,6 +14,7 @@ import com.scxd.gig.app.data.model.RepairWaitRecordDto
 import com.scxd.gig.app.data.model.RepairWorkflowRequest
 import com.scxd.gig.app.data.model.UserAccountDto
 import com.scxd.gig.app.data.model.UserVo
+import com.scxd.gig.app.ui.common.retakeRequest
 import com.scxd.gig.app.ui.home.WorkbenchOrderType
 import com.scxd.gig.app.ui.home.WorkbenchStatus
 import com.scxd.gig.app.ui.navigation.Routes
@@ -93,7 +95,34 @@ class RepairWorkflowTest {
     }
 
     @Test
-    fun `确认接单后直接拍到岗照并保留拒接与交接`() {
+    fun `到岗补拍重拍保留原照和英文原因，交接换轮或换人后不可替旧批次重拍`() {
+        val photo = AttachmentDto(attachmentNo = "AT-000124", stage = STAGE_ARRIVAL, uploaderId = 5,
+            roundNo = 2, dispatchNo = 3)
+        val ticket = detail.copy(order = detail.order!!.copy(repairNo = "R1", machineCode = "M1"),
+            attachments = listOf(photo))
+        val actions = repairActions(ticket, worker)
+        val failed = PendingPhotoEntity("P", "REPAIR", "R1", STAGE_SUPPLEMENT, 2, 3,
+            machineCode = "M1", shotAt = "2026-12-24T21:10:41", filePath = "photo.jpg", ownerUserId = 5,
+            relatedOriginalNo = "AT-000124", supplementReason = "abc",
+            syncStatus = PendingPhotoEntity.STATUS_REJECTED, lastError = "文件超出服务端允许的大小")
+        assertTrue(actions.canRetake(failed, ticket))
+        val request = requireNotNull(failed.retakeRequest(5))
+        assertEquals("AT-000124", request.relatedOriginalNo)
+        assertEquals("abc", request.supplementReason)
+        assertEquals(2, request.roundNo)
+        assertEquals(3, request.dispatchNo)
+        assertEquals("M1", request.uploadMachineCode)
+        assertEquals(null, request.shotAt)
+        assertEquals(null, failed.retakeRequest(6))
+        assertEquals(null, failed.copy(lastError = "请求失败（502）").retakeRequest(5))
+        assertFalse(actions.canRetake(failed.copy(dispatchNo = 1), ticket))
+        assertFalse(actions.canRetake(failed.copy(roundNo = 1), ticket))
+        assertFalse(actions.canRetake(failed.copy(relatedOriginalNo = "AT-000125"), ticket))
+        assertFalse(repairActions(ticket, worker.copy(userId = 6L)).canRetake(failed, ticket))
+    }
+
+    @Test
+    fun `确认接单前允许拒接，接单后只允许交接并等待到岗`() {
         val inbox = detail.copy(
             order = detail.order!!.copy(status = "WAIT_ACCEPT"),
             availableActions = listOf("DECLINE", "ACCEPT", "UNKNOWN")
@@ -107,7 +136,18 @@ class RepairWorkflowTest {
             availableActions = listOf("START", "DECLINE", "HANDOVER")
         )
         val acceptedActions = repairActions(accepted, worker)
-        assertEquals(listOf(RepairAction.DECLINE, RepairAction.HANDOVER), acceptedActions.actions)
+        assertEquals(listOf(RepairAction.HANDOVER), acceptedActions.actions)
+        assertTrue(acceptedActions.showHandover("ACCEPTED"))
+        assertFalse(acceptedActions.isDirect(RepairAction.HANDOVER))
+        assertFalse(state.showHandover("WAIT_ACCEPT"))
+        assertFalse(repairActions(accepted.copy(availableActions = listOf("DECLINE")), worker)
+            .showHandover("ACCEPTED"))
+        val invitation = main.copy(id = 10, participantRole = "HELPER", employeeId = 6,
+            status = "PENDING", receiptStatus = "PENDING")
+        val helper = detail.copy(assignments = listOf(main, invitation), availableActions = listOf("DECLINE"))
+        assertTrue(RepairAction.DECLINE in repairActions(helper, worker.copy(userId = 6L)).actions)
+        assertFalse(RepairAction.DECLINE in repairActions(helper, worker).actions)
+        assertTrue(RepairAction.DECLINE in repairActions(inbox.copy(availableActions = listOf("DECLINE")), worker).actions)
         assertTrue(acceptedActions.arrivalPhoto)
         assertFalse(acceptedActions.completionPhoto)
         assertFalse(acceptedActions.applyPurchase)

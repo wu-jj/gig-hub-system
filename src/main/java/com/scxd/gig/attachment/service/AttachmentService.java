@@ -202,7 +202,8 @@ public class AttachmentService {
                 || stage != original.getStage() || !Objects.equals(command.roundNo(), original.getRoundNo())
                 || !Objects.equals(command.dispatchNo(), original.getDispatchNo())
                 || !Objects.equals(command.purchaseVersion(), original.getPurchaseVersion())
-                || !Objects.equals(relatedOriginalNo, original.getRelatedOriginalNo())) {
+                || !Objects.equals(relatedOriginalNo, original.getRelatedOriginalNo())
+                || (stage.isSupplement() && !Objects.equals(normalize(command.supplementReason()), original.getSupplementReason()))) {
             throw new BusinessConflictException("客户端照片编号已用于其他上传，请刷新后核对");
         }
         attachmentAccessService.requireReadable(operator, bizType, bizNo);
@@ -251,6 +252,9 @@ public class AttachmentService {
         }
         if (!StringUtils.hasText(reason)) {
             throw new ServiceException("补拍必须填写补拍原因");
+        }
+        if (reason.length() > 1000) {
+            throw new ServiceException("补拍原因不能超过 1000 个字符");
         }
         Attachment original = attachmentRepository.findByAttachmentNo(relatedOriginalNo)
                 .orElseThrow(() -> new ServiceException("补拍关联的原照不存在"));

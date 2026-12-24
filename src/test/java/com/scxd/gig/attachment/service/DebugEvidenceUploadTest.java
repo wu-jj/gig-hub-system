@@ -169,7 +169,7 @@ class DebugEvidenceUploadTest {
 
     private DebugRound submittedRound() {
         DebugRound round = DebugRound.of("D1", 2, 3, RoundReasonType.REWORK, null, null, 1, "OP0");
-        round.submit(4L, "调试员", submitted, null);
+        round.submit(3, 4L, "调试员", submitted, null);
         return round;
     }
 

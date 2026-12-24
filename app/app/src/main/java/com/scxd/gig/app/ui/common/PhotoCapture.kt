@@ -14,6 +14,9 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
+import com.scxd.gig.app.core.constant.Labels
+import com.scxd.gig.app.data.local.PendingPhotoEntity
+import com.scxd.gig.app.data.repository.retakeReason
 import com.scxd.gig.app.ui.navigation.Routes
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.serialization.Serializable
@@ -36,6 +39,29 @@ data class CaptureRequest(
     /** 成片后写入快门时间，页面恢复时仍沿用水印中的时间。 */
     val shotAt: String? = null
 )
+
+/** 重拍使用新快门时间和新记录号。原照编号、补拍原因、业务轮次及采购版本均不能变更。 */
+internal fun PendingPhotoEntity.retakeRequest(
+    userId: Long?,
+    machineLabel: String = "机台",
+    watermark: String? = machineCode
+): CaptureRequest? {
+    if (retakeReason == null || userId == null || ownerUserId != userId) return null
+    if (stage == "SUPPLEMENT" && (relatedOriginalNo.isNullOrBlank() || supplementReason.isNullOrBlank())) return null
+    return CaptureRequest(
+        caption = "重拍" + Labels.attachmentStage(stage),
+        stage = stage,
+        machineCode = watermark,
+        machineLabel = machineLabel,
+        uploadMachineCode = machineCode,
+        roundNo = roundNo,
+        dispatchNo = dispatchNo,
+        purchaseVersion = purchaseVersion,
+        relatedOriginalNo = relatedOriginalNo,
+        supplementReason = supplementReason,
+        ownerUserId = userId
+    )
+}
 
 private const val CAPTURE_REQUEST = "capture_request"
 

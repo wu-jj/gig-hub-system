@@ -1,6 +1,7 @@
 package com.scxd.gig.purchase.repository;
 
 import com.scxd.gig.purchase.command.query.PurchaseQueryCommand;
+import com.scxd.gig.purchase.dto.PurchasePersonDTO;
 import com.scxd.gig.purchase.entity.PurchaseItem;
 import com.scxd.gig.purchase.entity.PurchaseOrder;
 import com.scxd.gig.purchase.enums.PurchaseOrderStatus;
@@ -30,6 +31,31 @@ public interface PurchaseOrderRepository extends JpaRepository<PurchaseOrder, Lo
         JpaSpecificationExecutor<PurchaseOrder> {
 
     Optional<PurchaseOrder> findByPurchaseNo(String purchaseNo);
+
+    /** 先限定可查记录，再按原申请人取最近一张采购单的快照。改派后的领用人不替代原申请人。 */
+    @Query("""
+            select new com.scxd.gig.purchase.dto.PurchasePersonDTO(p.requesterId, p.requesterSnapshot)
+            from PurchaseOrder p where p.id in (
+                select max(s.id) from PurchaseOrder s
+                where (:workshopId is null or s.workshopId = :workshopId)
+                  and (:viewerId is null or s.requesterId = :viewerId or s.currentReceiverId = :viewerId)
+                group by s.requesterId
+            ) order by p.requesterSnapshot, p.requesterId
+            """)
+    List<PurchasePersonDTO> findRequesters(@Param("workshopId") Long workshopId, @Param("viewerId") Long viewerId);
+
+    /** 包含驳回历史的实际审批人，待审批记录不产生空选项。 */
+    @Query("""
+            select new com.scxd.gig.purchase.dto.PurchasePersonDTO(p.approvalBy, p.approvalSnapshot)
+            from PurchaseOrder p where p.id in (
+                select max(s.id) from PurchaseOrder s
+                where (:workshopId is null or s.workshopId = :workshopId)
+                  and (:viewerId is null or s.requesterId = :viewerId or s.currentReceiverId = :viewerId)
+                  and s.approvalBy is not null
+                group by s.approvalBy
+            ) order by p.approvalSnapshot, p.approvalBy
+            """)
+    List<PurchasePersonDTO> findApprovers(@Param("workshopId") Long workshopId, @Param("viewerId") Long viewerId);
 
     /**
      * 同采购组的全部版本，按版本号升序，用于版本历史与「最新有效版本」判定。
@@ -89,6 +115,9 @@ public interface PurchaseOrderRepository extends JpaRepository<PurchaseOrder, Lo
                 }
                 if (null != command.requesterId()) {
                     predicates.add(builder.equal(root.get("requesterId"), command.requesterId()));
+                }
+                if (null != command.approverId()) {
+                    predicates.add(builder.equal(root.get("approvalBy"), command.approverId()));
                 }
                 if (StringUtils.hasText(command.keyword())) {
                     String keyword = "%" + command.keyword().trim() + "%";

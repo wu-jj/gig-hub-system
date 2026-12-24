@@ -4,24 +4,28 @@
       <template #header>
         <div class="pool-header">
           <span class="gig-section-title">本车间待检池</span>
-          <el-button @click="reload">刷新</el-button>
+          <el-button v-if="canView" :loading="loading" @click="reload">刷新</el-button>
         </div>
       </template>
 
-      <el-alert v-if="!isInspector" type="warning" :closable="false">
-        待检池仅检验员可查询；领取与判定在 App 端办理，这里只做查看。
+      <el-alert v-if="!canView" type="warning" :closable="false">
+        仅本车间主任和检验员可查看待检池。
       </el-alert>
 
       <template v-else>
+        <el-alert type="info" :closable="false">
+          {{ isDirector ? '可查看本车间未领取和已领取的任务。' : '可查看未领取和本人已领取的任务。' }}
+          此页只读，领取与判定由检验员在 App 办理。
+        </el-alert>
         <div class="gig-toolbar">
           <el-input
             v-model="filters.orderNo"
             clearable
             placeholder="调试单号"
             style="width: 180px"
-            @keyup.enter="reload"
+            @keyup.enter="query"
           />
-          <el-select v-model="filters.claimState" clearable placeholder="领取状态" style="width: 150px" @change="reload">
+          <el-select v-model="filters.claimState" clearable placeholder="领取状态" style="width: 150px" @change="query">
             <el-option
               v-for="item in claimStateOptions"
               :key="item.value"
@@ -36,9 +40,9 @@
             start-placeholder="送检起"
             end-placeholder="送检止"
             style="width: 260px"
-            @change="reload"
+            @change="query"
           />
-          <el-button type="primary" @click="reload">查询</el-button>
+          <el-button type="primary" @click="query">查询</el-button>
           <el-button @click="resetFilters">重置</el-button>
         </div>
 
@@ -91,7 +95,7 @@
             :total="total"
             layout="total, sizes, prev, pager, next"
             @current-change="reload"
-            @size-change="reload"
+            @size-change="query"
           />
         </div>
       </template>
@@ -121,16 +125,17 @@ const size = ref(10)
 const filters = reactive({ orderNo: '', claimState: '' })
 const submittedRange = ref([])
 
-const claimStateOptions = [
+// 主任只读本车间全部领取进度，检验员只跟踪本人已领取和可领任务。
+const isDirector = computed(() => auth.roles.includes('车间主任'))
+const canView = computed(() => isDirector.value || auth.roles.includes('检验员'))
+const claimStateOptions = computed(() => [
   { value: 'UNCLAIMED', label: '未领取' },
-  { value: 'MINE', label: '本人已领取' }
-]
-
-// 服务端按检验员角色校验待检池，主任有入口权限但查询会被拒绝。
-const isInspector = computed(() => (auth.roles ?? []).includes('检验员'))
+  isDirector.value ? { value: 'CLAIMED', label: '已领取' } : { value: 'MINE', label: '本人已领取' }
+])
 
 function claimStateLabel(state) {
   if (state === 'UNCLAIMED') return '未领取'
+  if (isDirector.value && (state === 'MINE' || state === 'OTHER')) return '已领取'
   if (state === 'MINE') return '本人已领取'
   if (state === 'OTHER') return '他人已领取'
   return state ?? '-'
@@ -138,12 +143,15 @@ function claimStateLabel(state) {
 
 function claimTagType(state) {
   if (state === 'UNCLAIMED') return 'warning'
-  if (state === 'MINE') return 'success'
+  if (state === 'MINE' || state === 'OTHER') return 'success'
   return 'info'
 }
 
+// 连续切换领取状态或日期时，只展示最后一次查询的结果。
+let querySerial = 0
 async function reload() {
-  if (!isInspector.value) return
+  if (!canView.value) return
+  const serial = ++querySerial
   loading.value = true
   try {
     const body = {
@@ -153,20 +161,25 @@ async function reload() {
       submittedTo: submittedRange.value?.[1] || undefined
     }
     const result = await inspectionPool(body, page.value, size.value)
+    if (serial !== querySerial) return
     const pageData = result ?? emptyPage()
     rows.value = pageData.content ?? []
     total.value = pageData.totalElements ?? 0
   } finally {
-    loading.value = false
+    if (serial === querySerial) loading.value = false
   }
+}
+
+function query() {
+  page.value = 1
+  reload()
 }
 
 function resetFilters() {
   filters.orderNo = ''
   filters.claimState = ''
   submittedRange.value = []
-  page.value = 1
-  reload()
+  query()
 }
 
 function openDetail(row) {
@@ -185,6 +198,10 @@ onMounted(reload)
   display: flex;
   align-items: center;
   justify-content: space-between;
+}
+
+.el-alert {
+  margin-bottom: 12px;
 }
 
 :deep(.el-table__row) {

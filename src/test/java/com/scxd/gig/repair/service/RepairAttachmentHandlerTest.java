@@ -1,10 +1,13 @@
 package com.scxd.gig.repair.service;
 
+import com.scxd.gig.attachment.access.AttachmentAccessService;
+import com.scxd.gig.attachment.access.AttachmentBizHandler;
 import com.scxd.gig.attachment.command.AttachmentUploadCommand;
 import com.scxd.gig.attachment.entity.Attachment;
 import com.scxd.gig.attachment.enums.AttachmentBizType;
 import com.scxd.gig.attachment.enums.AttachmentStage;
 import com.scxd.gig.attachment.repository.AttachmentRepository;
+import com.scxd.gig.attachment.service.AttachmentService;
 import com.scxd.gig.audit.command.AuditCommand;
 import com.scxd.gig.audit.entity.BizEvent;
 import com.scxd.gig.audit.service.AuditService;
@@ -24,7 +27,11 @@ import com.scxd.gig.repair.repository.RepairOrderRepository;
 import com.scxd.gig.repair.repository.RepairRoundRepository;
 import com.scxd.gig.repair.repository.RepairWaitRecordRepository;
 import com.scxd.gig.security.authorization.BizRole;
+import com.scxd.gig.security.authorization.CurrentOperatorService;
 import com.scxd.gig.security.authorization.OperatorContext;
+import com.scxd.gig.sequence.SequenceService;
+import com.scxd.gig.storage.ObjectStorage;
+import com.scxd.gig.storage.StoredObject;
 import com.scxd.gig.workflow.service.RosterService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -32,17 +39,21 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -66,6 +77,11 @@ class RepairAttachmentHandlerTest {
     @Mock private AttachmentRepository attachments;
     @Mock private RosterService roster;
     @Mock private Attachment original;
+    @Mock private ObjectStorage storage;
+    @Mock private SequenceService numbers;
+    @Mock private CurrentOperatorService current;
+    @Mock private AttachmentAccessService access;
+    @Mock private ObjectProvider<AttachmentBizHandler> handlers;
     private final RepairOrder order = RepairLifecycleTest.order();
     private final RepairRound round = RepairRound.of("WO-1", 1, RepairRoundReasonType.FIRST, null, null, "OP-1");
     private RepairAttachmentHandler handler;
@@ -215,6 +231,44 @@ class RepairAttachmentHandlerTest {
         assertThatThrownBy(() -> validate("COMPLETION", WORKER, null)).isInstanceOf(BusinessConflictException.class);
         validate("COMPLETION", WORKER, null, 3);
         verifyNoInteractions(audit);
+    }
+
+    @Test
+    @DisplayName("英文补拍原因和原照编号完整保留，原图重试仅追加一张，不重复开工")
+    void retryArrivalSupplement() {
+        currentRound();
+        RepairAssignment item = main();
+        item.accept(NOW);
+        order.accept(NOW);
+        Attachment first = arrival(1, 1);
+        handler.onConfirmed(first, WORKER);
+        when(current.current()).thenReturn(WORKER);
+        when(handlers.orderedStream()).thenAnswer(call -> Stream.of(handler));
+        when(attachments.findByAttachmentNo("A1")).thenReturn(Optional.of(first));
+        when(numbers.nextAttachmentNo()).thenReturn("A2");
+        when(numbers.nextOperationNo()).thenReturn("OP-3");
+        when(storage.put(any(String.class), any(), eq(1L), eq("image/jpeg")))
+                .thenReturn(new StoredObject("photos", "second", 1L, "image/jpeg"));
+        when(attachments.saveAndFlush(any())).thenAnswer(call -> {
+            Attachment saved = call.getArgument(0);
+            when(attachments.findByBizTypeAndClientRecordId(AttachmentBizType.REPAIR, "local-2"))
+                    .thenReturn(Optional.of(saved));
+            return saved;
+        });
+        var service = new AttachmentService(attachments, storage, numbers, current, access, audit, handlers);
+        var command = new AttachmentUploadCommand("REPAIR", "WO-1", "SUPPLEMENT", 1, 1, null, "M01",
+                NOW.plusMinutes(3).toString(), "A1", "abc", "local-2");
+        var file = new MockMultipartFile("file", "photo.jpg", "image/jpeg", new byte[]{1});
+        var result = service.upload(command, file);
+        assertThat(result.attachmentNo()).isEqualTo("A2");
+        assertThat(result.relatedOriginalNo()).isEqualTo(first.getAttachmentNo());
+        assertThat(result.supplementReason()).isEqualTo("abc");
+        assertThat(service.upload(command, file)).isEqualTo(result);
+        assertThat(first.getObjectKey()).isEqualTo("arrival");
+        assertThat(round.getStartedAt()).isEqualTo(first.getUploadedAt());
+        verify(attachments).saveAndFlush(any());
+        verify(storage).put(any(String.class), any(), eq(1L), eq("image/jpeg"));
+        verify(rounds).save(round);
     }
 
     @Test

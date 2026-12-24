@@ -8,6 +8,7 @@ import com.scxd.gig.security.authentication.user.command.write.CreateUserCommand
 import com.scxd.gig.security.authentication.user.command.write.DeleteUserCommand;
 import com.scxd.gig.security.authentication.user.command.write.UpdateUserAuthorityCommand;
 import com.scxd.gig.security.authentication.user.dto.UserAccountDTO;
+import com.scxd.gig.security.authentication.user.dto.UserAdminDTO;
 import com.scxd.gig.security.authentication.user.dto.UserResponseDTO;
 import com.scxd.gig.security.authentication.user.service.UserAuthorityService;
 import com.scxd.gig.security.authentication.user.service.UserCommandService;
@@ -51,9 +52,9 @@ public class UserController {
         return Response.success(response);
     }
 
-    @Operation(summary = "根据查询获取用户信息", description = "根据查询获取用户信息")
+    @Operation(summary = "根据查询获取用户信息", description = "返回账号状态与当前授权资料，仅超级管理员可用")
     @PostMapping("/all")
-    public Response<Page<UserResponseDTO>> getUser(@RequestBody Request<QueryUserCommand> command) {
+    public Response<Page<UserAdminDTO>> getUser(@RequestBody Request<QueryUserCommand> command) {
         return Response.success(userCommandService.getUser(command));
     }
 

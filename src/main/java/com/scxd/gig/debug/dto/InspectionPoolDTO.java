@@ -9,7 +9,7 @@ import java.time.LocalDateTime;
 
 /**
  * 本车间待检池条目。
- * 只返回未领取任务与本人已领取任务，其他人已领取项退出可领取范围。
+ * 按本轮送检时间分组。主任只读本车间领取进度，检验员看未领取和本人领取的任务。
  */
 @Schema(description = "待检池条目")
 public record InspectionPoolDTO(
@@ -17,7 +17,7 @@ public record InspectionPoolDTO(
         String orderNo,
         @Schema(description = "待检轮次")
         Integer roundNo,
-        @Schema(description = "本轮产生时的派发批次")
+        @Schema(description = "当前轮实际送检时的派发批次")
         Integer dispatchNo,
         @Schema(description = "产品型号快照")
         String productModel,
@@ -41,7 +41,7 @@ public record InspectionPoolDTO(
         LocalDateTime claimedAt,
         @Schema(description = "领取状态：UNCLAIMED 未领取 / MINE 本人已领取 / OTHER 他人已领取")
         String claimState,
-        @Schema(description = "主单首次派单日期，重新送检不改变日期分组")
+        @Schema(description = "主单首次派单日期，仅作追溯。待检池按 submittedAt 所在日期分组")
         LocalDate dispatchDate
 ) {
 
@@ -57,7 +57,8 @@ public record InspectionPoolDTO(
         return new InspectionPoolDTO(
                 round.getOrderNo(),
                 round.getRoundNo(),
-                round.getDispatchNo(),
+                // 待检池仅含主单当前待检轮。该状态不能重派，主单批次即送检批次，兼容旧轮的建轮批次。
+                order.getCurrentDispatchNo(),
                 order.getProductModel(),
                 order.getProcessName(),
                 order.getMachineCode(),

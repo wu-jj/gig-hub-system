@@ -1,6 +1,7 @@
 package com.scxd.gig.app.data.repository
 
 import com.scxd.gig.app.core.network.ApiClient
+import com.scxd.gig.app.core.network.ApiException
 import com.scxd.gig.app.core.network.apiData
 import com.scxd.gig.app.data.model.DebugAcceptRequest
 import com.scxd.gig.app.data.model.DebugActionResult
@@ -74,8 +75,14 @@ class DebugRepository(private val apiClient: ApiClient) {
     suspend fun submit(request: DebugSubmitRequest): Result<DebugActionResult> =
         apiData { service.debugSubmit(request) }
 
-    suspend fun claim(request: DebugClaimRequest): Result<DebugActionResult> =
-        apiData { service.debugClaim(request) }
+    /** 待检池和详情页共用同一领取校验。写回执不含领取人，必须按原轮次回读后才能报成功。 */
+    suspend fun claim(request: DebugClaimRequest, dispatchNo: Int, userId: Long): Result<DebugActionResult> {
+        val result = apiData { service.debugClaim(request) }
+        val error = result.exceptionOrNull()
+        if (error != null && (error as? ApiException)?.isConflict != true) return result
+
+        return result.verifyClaim(request, dispatchNo, userId, detail(request.orderNo).getOrNull())
+    }
 
     suspend fun inspect(request: DebugInspectRequest): Result<DebugActionResult> =
         apiData { service.debugInspect(request) }
@@ -86,3 +93,29 @@ class DebugRepository(private val apiClient: ApiClient) {
     suspend fun correction(request: DebugCorrectionRequest): Result<DebugActionResult> =
         apiData { service.debugCorrection(request) }
 }
+
+internal const val CLAIMED_BY_OTHER = "该轮已被其他检验员领取"
+
+/** 旧版有可能返回成功但实际归属他人。读取失败、轮次切换或仍未领取时均不提示成功。 */
+internal fun Result<DebugActionResult>.verifyClaim(
+    request: DebugClaimRequest,
+    dispatchNo: Int,
+    userId: Long,
+    latest: DebugOrderDetailDto?
+): Result<DebugActionResult> {
+    val owner = latest?.pendingInspection(request.orderNo, request.roundNo, dispatchNo)?.claimedBy
+    return when {
+        owner != null && owner != userId -> Result.failure(ApiException(409, CLAIMED_BY_OTHER))
+        isFailure || owner == userId -> this
+        else -> Result.failure(ApiException(409, "未能确认本轮领取结果，请刷新待检池核对"))
+    }
+}
+
+/** 同单同轮也要核对派次，避免改派、复检或已判定的旧轮次被误认为可领取。 */
+internal fun DebugOrderDetailDto.pendingInspection(orderNo: String, roundNo: Int, dispatchNo: Int) =
+    rounds.singleOrNull {
+        order?.orderNo == orderNo && order.status == "WAIT_INSPECT" &&
+            order.currentRoundNo == roundNo && order.currentDispatchNo == dispatchNo &&
+            it.roundNo == roundNo && it.dispatchNo == dispatchNo &&
+            !it.submittedAt.isNullOrBlank() && it.inspectionResult == null
+    }

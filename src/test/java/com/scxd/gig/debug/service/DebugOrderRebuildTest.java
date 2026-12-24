@@ -158,10 +158,47 @@ class DebugOrderRebuildTest {
         var prep = ArgumentCaptor.forClass(DebugPrepRecord.class);
         verify(preparations).save(prep.capture());
         assertThat(prep.getValue().getDescription()).isEqualTo("补齐刀具");
+        var legacy = DebugPreparation.toDTO(prep.getValue());
+        assertThat(legacy.preparedItems()).isNull();
+        assertThat(legacy.items()).isEqualTo("刀具");
         assertThat(prep.getValue().getOperationNo()).isEqualTo(result.operationNo());
         verify(notifications).openTodo(new TodoCommand(8L, TodoType.DEBUG_PREP, DEBUG, NEW));
         verifyNoMoreInteractions(notifications);
         verifyNoInteractions(dispatches, rounds);
+    }
+
+    @Test
+    @DisplayName("新建和作废重建均先暂存已备项，自定义名称可含逗号，不能反向写成缺项")
+    void saveCheckedItems() {
+        service.create(new DebugOrderCreateCommand("new", 1L, 2L, 3L, null, null,
+                List.of("机台清扫", " 夹具 ", "夹具", "量规,A型"), "待补刀具", null, null, null, null));
+        service.create(new DebugOrderCreateCommand("rebuild", 1L, 2L, 3L, null, null,
+                List.of("机台清扫", "机台可作业", "刀具", "夹具"), "待主任确认", null, null, SOURCE, 0));
+        var saved = ArgumentCaptor.forClass(DebugPrepRecord.class);
+        verify(preparations, times(2)).save(saved.capture());
+        var first = DebugPreparation.toDTO(saved.getAllValues().get(0));
+        assertThat(first.result()).isEqualTo("UNFINISHED");
+        assertThat(first.preparedItems()).containsExactly("机台清扫", "夹具", "量规,A型");
+        assertThat(first.items()).isEqualTo("机台可作业,刀具");
+        var rebuilt = DebugPreparation.toDTO(saved.getAllValues().get(1));
+        assertThat(rebuilt.result()).isEqualTo("UNFINISHED");
+        assertThat(rebuilt.preparedItems()).containsExactly("机台清扫", "机台可作业", "刀具", "夹具");
+        assertThat(rebuilt.items()).isEmpty();
+        verifyNoInteractions(dispatches, rounds);
+    }
+
+    @Test
+    @DisplayName("同一请求不得同时传已准备项目和历史缺项，空的已备清单仍可保存待准备")
+    void rejectConflictingSemantics() {
+        assertThatThrownBy(() -> service.create(new DebugOrderCreateCommand("both", 1L, 2L, 3L, null, List.of("刀具"),
+                List.of("刀具"), "待确认", null, null, null, null))).isInstanceOf(ServiceException.class);
+        service.create(new DebugOrderCreateCommand("none", 1L, 2L, 3L, null, null,
+                List.of(), "尚未准备", null, null, null, null));
+        var saved = ArgumentCaptor.forClass(DebugPrepRecord.class);
+        verify(preparations).save(saved.capture());
+        var dto = DebugPreparation.toDTO(saved.getValue());
+        assertThat(dto.preparedItems()).isEmpty();
+        assertThat(dto.items()).isEqualTo("机台清扫,机台可作业,刀具,夹具");
     }
 
     @Test
@@ -258,7 +295,7 @@ class DebugOrderRebuildTest {
     }
 
     private DebugOrderCreateCommand command(String request, String sourceNo, Integer version) {
-        return new DebugOrderCreateCommand(request, 1L, 2L, 3L, null, List.of("刀具"), "补齐刀具",
+        return new DebugOrderCreateCommand(request, 1L, 2L, 3L, null, List.of("刀具"), null, "补齐刀具",
                 null, null, sourceNo, version);
     }
 

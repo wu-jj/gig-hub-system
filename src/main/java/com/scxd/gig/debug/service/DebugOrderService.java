@@ -37,7 +37,6 @@ import com.scxd.gig.debug.dto.DebugDispatchDTO;
 import com.scxd.gig.debug.dto.DebugFeedbackDTO;
 import com.scxd.gig.debug.dto.DebugOrderDTO;
 import com.scxd.gig.debug.dto.DebugOrderDetailDTO;
-import com.scxd.gig.debug.dto.DebugPrepRecordDTO;
 import com.scxd.gig.debug.dto.DebugRoundDTO;
 import com.scxd.gig.debug.dto.InspectionPoolDTO;
 import com.scxd.gig.debug.entity.DebugDefect;
@@ -84,6 +83,7 @@ import com.scxd.gig.util.TimeUtil;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
@@ -240,7 +240,15 @@ public class DebugOrderService {
         if (source != null) {
             requireProductProcess(product, process);
         }
-        String items = joinItems(command.preparationItems(), "准备未完成时至少记录一项缺项");
+        if (command.preparedItems() != null && command.preparationItems() != null) {
+            throw new ServiceException("已准备项目与准备缺项不能同时提交");
+        }
+        // 新建和关联重建共享暂存语义。旧 App 传的是缺项，不能按新版勾选结果入账。
+        DebugPreparation.Progress progress = command.preparedItems() == null ? null
+                : new DebugPreparation.Progress(command.preparedItems().stream().filter(StringUtils::hasText)
+                        .map(String::strip).distinct().toList());
+        String items = progress == null ? joinItems(command.preparationItems(), "准备未完成时至少记录一项缺项")
+                : progress.encode();
         String description = requireText(command.preparationDescription(), "准备说明不能为空");
         LocalDateTime now = TimeUtil.now();
         DebugOrder order = newOrder(machine, product, process, command.programDescription(),
@@ -268,7 +276,7 @@ public class DebugOrderService {
                 .targetRecord(source == null ? null : source.getOrderNo())
                 .nextState(saved.getStatus().name())
                 .reason(source == null ? description : source.getVoidReason())
-                .detail(items)
+                .detail(progress == null ? items : "已准备项目：" + progress.display())
                 .requestId(command.requestId())
                 .occurredAt(now)
                 .build());
@@ -566,7 +574,8 @@ public class DebugOrderService {
     }
 
     private DebugActionResult doFeedback(DebugFeedbackCommand command, OperatorContext operator) {
-        DebugOrder order = requireOrder(command.orderNo());
+        // 与本次反馈照共用主单锁，提交后该派次即退出可反馈状态，不能再关联另一条反馈。
+        DebugOrder order = lockWorkshopOrder(command.orderNo(), operator);
         requireWorkshopScope(operator, order);
         requireVersion(order, command.businessVersion());
         if (!FEEDBACK_ALLOWED.contains(order.getStatus())) {
@@ -643,9 +652,7 @@ public class DebugOrderService {
     }
 
     private DebugActionResult doSubmit(DebugSubmitCommand command, OperatorContext operator) {
-        DebugOrder order = debugOrderRepository.findByOrderNoAndWorkshopId(
-                        requireText(command.orderNo(), "调试单号不能为空"), operator.workshopId())
-                .orElseThrow(() -> new ForbiddenException("调试单不存在或不属于本车间"));
+        DebugOrder order = lockWorkshopOrder(command.orderNo(), operator);
         requireVersion(order, command.businessVersion());
         if (!order.getStatus().isExecuting()) {
             throw new BusinessConflictException("当前状态不允许提交送检");
@@ -653,8 +660,7 @@ public class DebugOrderService {
         requireCurrentAssignee(order, operator);
         requireCurrentDispatch(order, command.dispatchNo());
         requireCurrentRound(order, command.roundNo());
-        DebugRound round = debugRoundRepository.findForUpdateByOrderNoAndRoundNo(order.getOrderNo(), order.getCurrentRoundNo())
-                .orElseThrow(() -> new BusinessConflictException("当前调试轮次不存在"));
+        DebugRound round = lockCurrentRound(order);
         if (round.isSubmitted() || round.isJudged()) {
             throw new BusinessConflictException("当前轮已送检或判定，不重复创建待检项");
         }
@@ -662,7 +668,7 @@ public class DebugOrderService {
 
         String previousState = order.getStatus().name();
         LocalDateTime now = TimeUtil.now();
-        round.submit(operator.userId(), operator.snapshot(), now, normalize(command.description()));
+        round.submit(order.getCurrentDispatchNo(), operator.userId(), operator.snapshot(), now, normalize(command.description()));
         debugRoundRepository.save(round);
         order.submitForInspect();
         order.touch(operator.userId(), now);
@@ -709,22 +715,19 @@ public class DebugOrderService {
     @Transactional
     public DebugActionResult claim(DebugClaimCommand command) {
         OperatorContext operator = currentOperatorService.current();
-        if (!operator.has(BizRole.INSPECTOR)) {
-            throw new ForbiddenException("仅检验员可领取待检");
-        }
+        requireAppInspector(operator);
         return idempotencyService.execute(command.requestId(), ACTION_CLAIM, DebugActionResult.class,
                 () -> doClaim(command, operator));
     }
 
     private DebugActionResult doClaim(DebugClaimCommand command, OperatorContext operator) {
-        DebugOrder order = requireOrder(command.orderNo());
-        requireWorkshopScope(operator, order);
+        DebugOrder order = lockWorkshopOrder(command.orderNo(), operator);
         requireVersion(order, command.businessVersion());
         if (DebugOrderStatus.WAIT_INSPECT != order.getStatus()) {
             throw new BusinessConflictException("当前状态不允许领取检验");
         }
         requireCurrentRound(order, command.roundNo());
-        DebugRound round = requireRound(order.getOrderNo(), order.getCurrentRoundNo());
+        DebugRound round = lockCurrentRound(order);
         if (!round.isSubmitted()) {
             throw new BusinessConflictException("当前轮尚未送检，不能领取");
         }
@@ -735,7 +738,7 @@ public class DebugOrderService {
             if (round.getClaimedBy().equals(operator.userId())) {
                 return DebugActionResult.of(order, round.getOperationNo(), round.getClaimedAt());
             }
-            throw new BusinessConflictException("当前轮已被他人领取");
+            throw new BusinessConflictException("该轮已被其他检验员领取");
         }
 
         LocalDateTime now = TimeUtil.now();
@@ -768,22 +771,19 @@ public class DebugOrderService {
     @Transactional
     public DebugActionResult inspect(DebugInspectCommand command) {
         OperatorContext operator = currentOperatorService.current();
-        if (!operator.has(BizRole.INSPECTOR)) {
-            throw new ForbiddenException("仅检验员可提交判定");
-        }
+        requireAppInspector(operator);
         return idempotencyService.execute(command.requestId(), ACTION_INSPECT, DebugActionResult.class,
                 () -> doInspect(command, operator));
     }
 
     private DebugActionResult doInspect(DebugInspectCommand command, OperatorContext operator) {
-        DebugOrder order = requireOrder(command.orderNo());
-        requireWorkshopScope(operator, order);
+        DebugOrder order = lockWorkshopOrder(command.orderNo(), operator);
         requireVersion(order, command.businessVersion());
         if (DebugOrderStatus.WAIT_INSPECT != order.getStatus()) {
             throw new BusinessConflictException("当前状态不允许提交判定");
         }
         requireCurrentRound(order, command.roundNo());
-        DebugRound round = requireRound(order.getOrderNo(), order.getCurrentRoundNo());
+        DebugRound round = lockCurrentRound(order);
         if (round.isJudged()) {
             throw new BusinessConflictException("当前轮已产生有效结论");
         }
@@ -979,7 +979,7 @@ public class DebugOrderService {
                 RoundReasonType.CORRECTION, null, reason, related.getRoundNo(), event.getOperationNo());
 
         if (CORRECTION_INSPECT.equals(correctionType)) {
-            nextRound.submit(operator.userId(), operator.snapshot(), now, null);
+            nextRound.submit(order.getCurrentDispatchNo(), operator.userId(), operator.snapshot(), now, null);
             debugRoundRepository.save(nextRound);
             List<Long> inspectors = roleUserIds(order.getWorkshopId(), BizRole.INSPECTOR);
             notificationService.notify(NotifyCommand.builder()
@@ -1057,12 +1057,12 @@ public class DebugOrderService {
         return new DebugOrderDetailDTO(
                 DebugOrderDTO.of(order),
                 debugPrepRecordRepository.findByOrderNoOrderByConfirmedAtAscIdAsc(order.getOrderNo())
-                        .stream().map(DebugPrepRecordDTO::of).toList(),
+                        .stream().map(DebugPreparation::toDTO).toList(),
                 debugDispatchRepository.findByOrderNoOrderByDispatchNoAsc(order.getOrderNo())
                         .stream().map(DebugDispatchDTO::of).toList(),
-                feedbacks.stream().map(DebugFeedbackDTO::of).toList(),
+                feedbacks.stream().map(feedback -> DebugFeedbackDTO.of(feedback, attachments)).toList(),
                 debugRoundRepository.findByOrderNoOrderByRoundNoAsc(order.getOrderNo()).stream()
-                        .map(round -> DebugRoundDTO.of(round,
+                        .map(round -> DebugRoundDTO.of(round, feedbacks,
                                 defectsByRound.getOrDefault(round.getRoundNo(), List.of())))
                         .toList(),
                 attachments,
@@ -1083,19 +1083,22 @@ public class DebugOrderService {
     }
 
     /**
-     * 本车间待检池：返回未领取任务与本人已领取任务，其他人已领取项退出可领取范围。
+     * 本车间待检池。主任在 Web 可查看全车间的领取进度，检验员只看未领取和本人领取的任务。
      */
     @Transactional(readOnly = true)
     public Page<InspectionPoolDTO> inspectionPool(Request<InspectionPoolCommand> request) {
         OperatorContext operator = currentOperatorService.current();
-        if (!operator.has(BizRole.INSPECTOR)) {
-            throw new ForbiddenException("仅检验员可查询待检池");
+        boolean directorView = operator.has(BizRole.WORKSHOP_DIRECTOR) && ClientType.WEB.name().equals(operator.clientType());
+        if (operator.workshopId() == null || (!directorView && !operator.has(BizRole.INSPECTOR))) {
+            throw new ForbiddenException("仅本车间检验员和 Web 端车间主任可查询待检池");
         }
-        Long workshopId = resolveReadWorkshop(operator);
         Sort sort = Sort.by(Sort.Order.desc("submittedAt"), Sort.Order.desc("id"));
         Page<DebugRound> page = debugRoundRepository.findAll(
-                debugRoundRepository.toPoolSpecification(workshopId, operator.userId(), request.body()),
+                debugRoundRepository.toPoolSpecification(operator.workshopId(), operator.userId(), directorView, request.body()),
                 PageRequest.of(request.page() - 1, request.size(), sort));
+        if (!page.hasContent()) {
+            return new PageImpl<>(List.of(), page.getPageable(), page.getTotalElements());
+        }
         Map<String, DebugOrder> orders = debugOrderRepository
                 .findByOrderNoIn(page.getContent().stream().map(DebugRound::getOrderNo).distinct().toList())
                 .stream().collect(Collectors.toMap(DebugOrder::getOrderNo, order -> order));
@@ -1184,6 +1187,26 @@ public class DebugOrderService {
         return debugRoundRepository.findByOrderNoAndRoundNo(orderNo, roundNo)
                 .orElseGet(() -> debugRoundRepository.save(DebugRound.of(orderNo, roundNo, dispatchNo, reasonType,
                         description, correctionReason, relatedRoundNo, operationNo)));
+    }
+
+    /** 待检池的查询权限不授予领取、判定权，办理人必须是本车间的 App 检验员。 */
+    private void requireAppInspector(OperatorContext operator) {
+        if (!ClientType.APP.name().equals(operator.clientType()) || !operator.has(BizRole.INSPECTOR)
+                || operator.workshopId() == null) {
+            throw new ForbiddenException("仅本车间检验员可在 App 领取和判定");
+        }
+    }
+
+    /** 现场反馈、送检、领取、判定统一先锁本车间主单，再核对版本、状态和当前轮次。 */
+    private DebugOrder lockWorkshopOrder(String orderNo, OperatorContext operator) {
+        return debugOrderRepository.findByOrderNoAndWorkshopId(requireText(orderNo, "调试单号不能为空"), operator.workshopId())
+                .orElseThrow(() -> new ForbiddenException("调试单不存在或不属于本车间"));
+    }
+
+    /** 不同设备的请求标识不同，必须锁定同一轮后读取最新领取人，避免后到请求覆盖先到请求。 */
+    private DebugRound lockCurrentRound(DebugOrder order) {
+        return debugRoundRepository.findForUpdateByOrderNoAndRoundNo(order.getOrderNo(), order.getCurrentRoundNo())
+                .orElseThrow(() -> new BusinessConflictException("当前调试轮次不存在"));
     }
 
     private DebugRound requireRound(String orderNo, Integer roundNo) {

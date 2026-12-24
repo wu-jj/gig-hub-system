@@ -343,6 +343,7 @@ private fun WorkshopDestinations(
             )
             PendingPhotosScreen(
                 viewModel = viewModel,
+                onOpenOrder = navController::openBiz,
                 attachmentRepository = container.attachmentRepository,
                 onBack = { navController.popBackStack() }
             )

@@ -3,6 +3,7 @@ package com.scxd.gig.debug.service;
 import com.scxd.gig.attachment.access.AttachmentAccessService;
 import com.scxd.gig.attachment.access.AttachmentBizHandler;
 import com.scxd.gig.attachment.command.AttachmentUploadCommand;
+import com.scxd.gig.attachment.dto.AttachmentDTO;
 import com.scxd.gig.attachment.entity.Attachment;
 import com.scxd.gig.attachment.enums.AttachmentStage;
 import com.scxd.gig.attachment.enums.AttachmentSyncStatus;
@@ -13,6 +14,8 @@ import com.scxd.gig.audit.service.AuditService;
 import com.scxd.gig.debug.access.DebugExecutionPhotoHandler;
 import com.scxd.gig.debug.command.DebugSubmitCommand;
 import com.scxd.gig.debug.dto.DebugActionResult;
+import com.scxd.gig.debug.dto.DebugFeedbackDTO;
+import com.scxd.gig.debug.entity.DebugFeedback;
 import com.scxd.gig.debug.entity.DebugOrder;
 import com.scxd.gig.debug.entity.DebugRound;
 import com.scxd.gig.debug.enums.DebugOrderStatus;
@@ -113,6 +116,7 @@ class DebugExecutionPhotoTest {
         when(attachments.findForSubmissionByBizTypeAndBizNoAndRoundNo(DEBUG, NO, 1))
                 .thenReturn(photos.getAllValues());
         assertThat(submit().status()).isEqualTo("WAIT_INSPECT");
+        assertThat(round.getDispatchNo()).isEqualTo(2);
         assertThat(round.getSubmittedBy()).isEqualTo(worker.userId());
         when(attachments.findByBizTypeAndClientRecordId(DEBUG, "PRODUCT")).thenReturn(Optional.of(photos.getValue()));
         assertThat(upload.upload(product, image).attachmentNo()).isEqualTo("AT2");
@@ -147,7 +151,7 @@ class DebugExecutionPhotoTest {
     @DisplayName("轮次已经提交即拒绝新上传，即使主单显示仍在调试中")
     void rejectSubmittedRound() {
         allowUpload();
-        lockRound(RoundReasonType.FIRST).submit(4L, "调试员", SHOT, null);
+        lockRound(RoundReasonType.FIRST).submit(2, 4L, "调试员", SHOT, null);
         assertThatThrownBy(() -> upload.upload(command(PRODUCT, 1, 2, null), image))
                 .isInstanceOf(BusinessConflictException.class);
         verifyNoInteractions(numbers, storage, audit);
@@ -194,7 +198,7 @@ class DebugExecutionPhotoTest {
     void supplementAfterSubmit(AttachmentStage stage) {
         allowUpload();
         order.submitForInspect();
-        lockRound(RoundReasonType.FIRST).submit(4L, "调试员", SHOT, null);
+        lockRound(RoundReasonType.FIRST).submit(2, 4L, "调试员", SHOT, null);
         when(attachments.findByAttachmentNo("AT")).thenReturn(Optional.of(photo(stage, 2, worker, "A05")));
         when(numbers.nextAttachmentNo()).thenReturn("AT3");
         when(numbers.nextOperationNo()).thenReturn("OP3");
@@ -237,6 +241,45 @@ class DebugExecutionPhotoTest {
         when(attachments.findByAttachmentNo("AT")).thenReturn(Optional.of(oldRound));
         assertThatThrownBy(() -> upload.upload(supplement(), image)).isInstanceOf(BusinessConflictException.class);
         verifyNoInteractions(numbers, storage, audit);
+    }
+
+    @Test
+    @DisplayName("弹窗反馈照必须由本次被派人提交，不能绑定其他批次或被当作执行照")
+    void currentFeedbackPhotos() {
+        var handler = new DebugExecutionPhotoHandler(orders, rounds, attachments);
+        var authorized = new OperatorContext(4L, "worker", "E4", "调试员", 1L, 2L,
+                Set.of(BizRole.DEBUGGER), "APP", Set.of(100401L, 100105L));
+        assertThat(handler.supports(DEBUG, AttachmentStage.FEEDBACK)).isTrue();
+        var feedback = command(AttachmentStage.FEEDBACK, 1, 2, null);
+        assertThatThrownBy(() -> handler.validate(feedback, current.current())).isInstanceOf(ForbiddenException.class);
+        assertThatThrownBy(() -> handler.validate(command(AttachmentStage.FEEDBACK, 1, 1, null), authorized))
+                .isInstanceOf(BusinessConflictException.class);
+        lockRound(RoundReasonType.FIRST);
+        handler.validate(feedback, authorized);
+        order.backToPendingPrep();
+        assertThatThrownBy(() -> handler.validate(feedback, authorized)).isInstanceOfAny(
+                BusinessConflictException.class, ForbiddenException.class);
+    }
+
+    @Test
+    @DisplayName("现场反馈只显示本单本派本轮本人反馈照片和相应补拍，不混入工位照、产品照及其他批次")
+    void feedbackKeepsOriginalPhotos() {
+        var handler = new DebugExecutionPhotoHandler(orders, rounds, attachments);
+        var authorized = new OperatorContext(4L, "worker", "E4", "调试员", 1L, 2L,
+                Set.of(BizRole.DEBUGGER), "APP", Set.of(100401L, 100105L));
+        when(current.current()).thenReturn(authorized);
+        lockRound(RoundReasonType.FIRST);
+        handler.validate(command(AttachmentStage.FEEDBACK, 1, 2, null), current.current());
+        var feedback = DebugFeedback.of("FB", NO, 2, 1, "刀具", "缺刀具", 4L, "调试员", SHOT, "OP");
+        var proof = AttachmentDTO.of(photo(AttachmentStage.FEEDBACK, 2, worker, null));
+        var extra = AttachmentDTO.of(Attachment.confirmed("AT2", DEBUG, NO, 1, 2, null, AttachmentStage.SUPPLEMENT,
+                null, "key", "image/jpeg", 1L, SHOT, "AT", "补充现场信息", "extra", "OP", worker));
+        var unrelated = List.of(AttachmentDTO.of(photo(STATION, 2, worker, "A05")),
+                AttachmentDTO.of(photo(PRODUCT, 2, worker, null)),
+                AttachmentDTO.of(photo(AttachmentStage.FEEDBACK, 1, worker, null)),
+                AttachmentDTO.of(photo(AttachmentStage.FEEDBACK, 2, debugger(9L), null)));
+        assertThat(DebugFeedbackDTO.of(feedback, unrelated).attachmentNos()).isEmpty();
+        assertThat(DebugFeedbackDTO.of(feedback, List.of(extra, proof)).attachmentNos()).containsExactly("AT", "AT2");
     }
 
     @Test

@@ -33,6 +33,7 @@ import com.scxd.gig.purchase.dto.PurchaseActionResult;
 import com.scxd.gig.purchase.dto.PurchaseItemDTO;
 import com.scxd.gig.purchase.dto.PurchaseOrderDTO;
 import com.scxd.gig.purchase.dto.PurchaseOrderDetailDTO;
+import com.scxd.gig.purchase.dto.PurchasePeopleDTO;
 import com.scxd.gig.purchase.entity.PurchaseItem;
 import com.scxd.gig.purchase.entity.PurchaseOrder;
 import com.scxd.gig.purchase.enums.PurchaseApprovalResult;
@@ -567,6 +568,16 @@ public class PurchaseOrderService {
         Map<String, List<PurchaseItem>> itemMap = loadItems(
                 page.getContent().stream().map(PurchaseOrder::getPurchaseNo).toList());
         return page.map(order -> PurchaseOrderDTO.of(order, itemMap.getOrDefault(order.getPurchaseNo(), List.of())));
+    }
+
+    /** 沿用采购列表的可见范围，禁止通过筛选下拉框获取无权查看的车间或人员信息。 */
+    @Transactional(readOnly = true)
+    public PurchasePeopleDTO queryPeople() {
+        OperatorContext operator = currentOperatorService.current();
+        Long workshopId = resolveReadWorkshop(operator);
+        Long viewerId = resolveForcedRequester(operator);
+        return new PurchasePeopleDTO(purchaseOrderRepository.findRequesters(workshopId, viewerId),
+                purchaseOrderRepository.findApprovers(workshopId, viewerId));
     }
 
     /**

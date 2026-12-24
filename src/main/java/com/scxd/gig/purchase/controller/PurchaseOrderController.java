@@ -12,6 +12,7 @@ import com.scxd.gig.purchase.command.query.PurchaseQueryCommand;
 import com.scxd.gig.purchase.dto.PurchaseActionResult;
 import com.scxd.gig.purchase.dto.PurchaseOrderDTO;
 import com.scxd.gig.purchase.dto.PurchaseOrderDetailDTO;
+import com.scxd.gig.purchase.dto.PurchasePeopleDTO;
 import com.scxd.gig.purchase.service.PurchaseOrderService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -70,6 +71,13 @@ public class PurchaseOrderController {
     @PostMapping("/query")
     public Response<Page<PurchaseOrderDTO>> query(@Valid @RequestBody Request<PurchaseQueryCommand> request) {
         return Response.success(purchaseOrderService.query(request));
+    }
+
+    /** 与采购列表共用查询权限，独立读取人员选项，不给普通分页和侧栏角标增加查询开销。 */
+    @Operation(summary = "采购筛选人员", description = "按可查看的全部采购历史提供申请人和审批人选项")
+    @PostMapping(value = "/query", params = "options=people")
+    public Response<PurchasePeopleDTO> queryPeople() {
+        return Response.success(purchaseOrderService.queryPeople());
     }
 
     @Operation(summary = "采购详情", description = "返回本版本物品明细、同采购组全部版本历史、附件与事件时间线")

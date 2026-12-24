@@ -65,21 +65,23 @@ class ListFiltersTest {
     }
 
     @Test
-    fun `待检池跨页合并首次派单日期相同的轮次且不以送检日代替`() {
+    fun `待检池按本轮送检日期跨页合并且午夜后复检归次日`() {
         val first = Json.decodeFromString<InspectionPoolDto>(
             """{"orderNo":"D1","dispatchDate":"2026-04-01","submittedAt":"2026-04-04T10:00:00"}"""
         )
-        val second = first.copy(orderNo = "D2", submittedAt = "2026-04-06T10:00:00")
+        val second = first.copy(orderNo = "D2", submittedAt = "2026-04-04T23:59:59")
         val list = PagedState<InspectionPoolDto>()
             .withPage(PageResult(content = listOf(first), totalPages = 2), 1)
             .withPage(PageResult(content = listOf(first, second), number = 1, totalPages = 2), 2)
-        val newer = first.copy(orderNo = "D3", dispatchDate = "2026-04-03")
+        val newer = first.copy(roundNo = 2, submittedAt = "2026-04-05T00:00:00")
         val groups = (list.items + newer).groupedByDate(
             group = { it.dateGroup() }, key = { "${it.orderNo}-${it.roundNo}" }
         )
-        assertEquals(listOf("2026-04-03", "2026-04-01"), groups.map { it.key.date })
+        assertEquals(listOf("2026-04-05", "2026-04-04"), groups.map { it.key.date })
         assertEquals(listOf(first, second), groups.last().value)
-        assertEquals("首次派单 日期未知", first.copy(dispatchDate = null).dateGroup().title)
+        assertEquals(listOf(newer), groups.first().value)
+        assertEquals("送检 日期未知", first.copy(submittedAt = null).dateGroup().title)
+        assertEquals("送检 日期未知", first.copy(submittedAt = "错误时间").dateGroup().title)
     }
 
     @Test

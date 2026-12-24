@@ -6,13 +6,13 @@ import java.time.LocalDate;
 
 /**
  * 本车间待检池查询命令。
- * 池中返回未领取任务及本人已领取任务，其他人已领取项退出可领取范围。
+ * 本车间主任可只读全部待检轮次，检验员仅查看未领取及本人已领取的轮次。
  *
  * @param orderNo       调试单号
  * @param productId     产品
  * @param processId     工序
  * @param machineId     机台
- * @param claimState    领取状态：UNCLAIMED 未领取 / MINE 本人已领取 / ALL 两者
+ * @param claimState    领取状态：UNCLAIMED 未领取 / MINE 本人已领取 / CLAIMED 已领取 / ALL 可见范围内全部
  * @param submittedFrom 送检日期起（含）
  * @param submittedTo   送检日期止（含）
  * @param product       产品型号快照关键字
@@ -33,7 +33,7 @@ public record InspectionPoolCommand(
         @Schema(description = "机台标识")
         Long machineId,
 
-        @Schema(description = "领取状态：UNCLAIMED/MINE/ALL")
+        @Schema(description = "领取状态：UNCLAIMED/MINE/CLAIMED/ALL")
         String claimState,
 
         @Schema(description = "送检日期起")

@@ -2,14 +2,18 @@ package com.scxd.gig.app.ui.inspection
 
 import com.scxd.gig.app.core.constant.Perm
 import com.scxd.gig.app.core.constant.Roles
-import com.scxd.gig.app.data.model.UserVo
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
+import com.scxd.gig.app.core.network.ApiException
+import com.scxd.gig.app.data.model.DebugActionResult
+import com.scxd.gig.app.data.model.DebugClaimRequest
 import com.scxd.gig.app.data.model.DebugOrderDetailDto
 import com.scxd.gig.app.data.model.DebugOrderDto
 import com.scxd.gig.app.data.model.DebugRoundDto
 import com.scxd.gig.app.data.model.InspectionPoolDto
+import com.scxd.gig.app.data.model.UserVo
+import com.scxd.gig.app.data.repository.verifyClaim
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -34,12 +38,32 @@ class InspectionPoolClaimTest {
         orderNo = "DEBUG001",
         status = "WAIT_INSPECT",
         currentRoundNo = 2,
+        currentDispatchNo = 1,
         businessVersion = 17
     )
 
     @Test
     fun `详情同轮未领取时使用当前版本`() {
         assertEquals(17, card.claimVersion(DebugOrderDetailDto(order = order, rounds = listOf(round))))
+    }
+
+    @Test
+    fun `并发写回执均为成功时只有本轮实际领取人收到成功提示`() {
+        val request = DebugClaimRequest("claim", "DEBUG001", 2, 17)
+        val result = Result.success(DebugActionResult(orderNo = "DEBUG001"))
+        val latest = DebugOrderDetailDto(order = order, rounds = listOf(round.copy(claimedBy = 12)))
+        assertTrue(result.verifyClaim(request, 1, 12, latest).isSuccess)
+        val conflict = Result.failure<DebugActionResult>(ApiException(409, "版本已变更"))
+        for (response in listOf(result, conflict)) {
+            val error = response.verifyClaim(request, 1, 13, latest).exceptionOrNull() as ApiException
+            assertEquals("该轮已被其他检验员领取", error.message)
+            assertTrue(error.needsRefresh)
+        }
+        for (stale in listOf(null, latest.copy(order = order.copy(currentDispatchNo = 2)),
+            latest.copy(order = order.copy(currentRoundNo = 3)), latest.copy(rounds = listOf(round)),
+            latest.copy(rounds = listOf(round.copy(claimedBy = 12, inspectionResult = "QUALIFIED"))))) {
+            assertTrue(result.verifyClaim(request, 1, 12, stale).isFailure)
+        }
     }
 
     @Test

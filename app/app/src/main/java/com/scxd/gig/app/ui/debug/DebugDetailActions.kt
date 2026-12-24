@@ -5,6 +5,7 @@ import com.scxd.gig.app.core.constant.Roles
 import com.scxd.gig.app.data.local.PendingPhotoEntity
 import com.scxd.gig.app.data.model.AttachmentDto
 import com.scxd.gig.app.data.model.DebugOrderDetailDto
+import com.scxd.gig.app.data.model.DebugOrderDto
 import com.scxd.gig.app.data.model.UserVo
 
 internal data class DebugActions(
@@ -50,7 +51,8 @@ internal fun computeDebugActions(
     val feedbackAllowed = isAssignee && user.hasPermission(Perm.DEBUG_FEEDBACK) &&
         executionRound && (status == "WAIT_ACCEPT" || executionStatus)
     val inspectionRound = currentRound?.takeIf {
-        status == "WAIT_INSPECT" && it.submittedAt != null && it.inspectionResult == null
+        status == "WAIT_INSPECT" && !it.submittedAt.isNullOrBlank() && it.inspectionResult == null &&
+            currentDispatch != null && it.dispatchNo == currentDispatch
     }
     val canInspectRound = user.hasRole(Roles.INSPECTOR) && inspectionRound != null
     val isInspecting = canInspectRound && inspectionRound?.claimedBy == me
@@ -121,6 +123,21 @@ internal fun DebugOrderDetailDto.correctableRounds(user: UserVo?) = rounds.filte
     user?.userId != null && !user.hasRole(Roles.ADMIN) && round.roundNo != null &&
         !round.inspectionResult.isNullOrBlank() && (user.hasRole(Roles.WORKSHOP_DIRECTOR) ||
         (user.hasRole(Roles.INSPECTOR) && round.inspectedBy == user.userId))
+}
+
+/** 重拍必须重新校验当前派发批次与阶段授权，检验佐证已确认后不可再拍。 */
+internal fun DebugActions.canRetake(record: PendingPhotoEntity, order: DebugOrderDto): Boolean {
+    if (record.bizType != "DEBUG" || record.bizNo != order.orderNo ||
+        record.roundNo == null || record.roundNo != order.currentRoundNo ||
+        record.dispatchNo == null || record.dispatchNo != order.currentDispatchNo) return false
+    return when (record.stage) {
+        STAGE_STATION -> stationPhoto && record.machineCode == order.machineCode
+        STAGE_PRODUCT -> productPhoto
+        STAGE_EVIDENCE -> evidencePhoto
+        STAGE_FEEDBACK -> feedbackPhoto
+        STAGE_SUPPLEMENT -> supplementOriginals.any { it.attachmentNo == record.relatedOriginalNo }
+        else -> false
+    }
 }
 
 private fun needsStationPhoto(reason: String?, roundNo: Int?) =

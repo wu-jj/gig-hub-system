@@ -56,6 +56,8 @@ data class DebugPrepRecordDto(
     val result: String? = null,
     val items: String? = null,
     val description: String? = null,
+    /** 新版建单返回明确勾选的项目，旧记录空值不能按已准备解释。 */
+    val preparedItems: List<String>? = null,
     val relatedFeedbackNo: String? = null,
     val confirmedBy: Long? = null,
     val confirmedSnapshot: String? = null,
@@ -95,7 +97,9 @@ data class DebugFeedbackDto(
     val handledAt: String? = null,
     val resolutionDescription: String? = null,
     val reissuedDispatchNo: Int? = null,
-    val operationNo: String? = null
+    val operationNo: String? = null,
+    /** 本次反馈已确认的现场照及补拍编号，旧服务不返回时不推测归属。 */
+    val attachmentNos: List<String> = emptyList()
 )
 
 /** 调试轮次与检验结论。 */

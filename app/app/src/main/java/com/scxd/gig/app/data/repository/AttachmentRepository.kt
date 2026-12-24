@@ -346,9 +346,12 @@ class AttachmentRepository(
             PhotoRetry.AUTOMATIC -> Unit
         }
         val file = File(record.filePath)
-        if (!file.exists()) {
-            deleteOwnedRecord(record, owner, dao)
-            return SubmitOutcome.Rejected(record, "本地照片文件已丢失，请重新拍摄")
+        if (!file.isFile || file.length() == 0L) {
+            // 文件不可用时仍保留原阶段、批次和补拍原因，用户可从原单直接重拍。
+            val message = if (file.isFile) "附件内容不能为空" else MISSING_FILE
+            val status = PendingPhotoEntity.STATUS_REJECTED
+            dao.markFailure(owner.userId, record.clientRecordId, status, message)
+            return SubmitOutcome.Rejected(record.copy(syncStatus = status, lastError = message), message)
         }
 
         val result = apiData {

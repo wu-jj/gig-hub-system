@@ -27,6 +27,11 @@ export function queryPurchases(body, page, size, config) {
   return http.post('/purchase/query', pageBody(body, page, size), config)
 }
 
+// 复用列表的查询权限，从有权查看的历史记录获取候选，不按当前页裁剪。
+export function queryPurchasePeople() {
+  return http.post('/purchase/query', null, { params: { options: 'people' } })
+}
+
 export function purchaseDetail(purchaseNo) {
   return http.post('/purchase/detail', { purchaseNo })
 }

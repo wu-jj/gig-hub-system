@@ -1,5 +1,6 @@
 package com.scxd.gig.debug.dto;
 
+import com.scxd.gig.debug.entity.DebugFeedback;
 import com.scxd.gig.debug.entity.DebugRound;
 import io.swagger.v3.oas.annotations.media.Schema;
 
@@ -14,7 +15,7 @@ import java.util.List;
 public record DebugRoundDTO(
         @Schema(description = "调试轮次")
         Integer roundNo,
-        @Schema(description = "本轮产生时的派发批次")
+        @Schema(description = "本轮实际送检批次，尚未送检时为建轮批次")
         Integer dispatchNo,
         @Schema(description = "轮次原因：FIRST/REWORK/CORRECTION")
         String reasonType,
@@ -52,10 +53,10 @@ public record DebugRoundDTO(
         List<DebugDefectDTO> defects
 ) {
 
-    public static DebugRoundDTO of(DebugRound round, List<DebugDefectDTO> defects) {
+    public static DebugRoundDTO of(DebugRound round, List<DebugFeedback> feedbacks, List<DebugDefectDTO> defects) {
         return new DebugRoundDTO(
                 round.getRoundNo(),
-                round.getDispatchNo(),
+                round.submissionDispatchNo(feedbacks),
                 round.getReasonType().name(),
                 round.getDescription(),
                 round.getSubmittedBy(),
