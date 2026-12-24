@@ -2,6 +2,7 @@ import http, { pageBody } from './http'
 
 // 账号与角色。授权维护权限 100009，用户列表 100011，停用 100012，角色维护 100013，注册 100014。
 
+// 账号列表：返回账号状态（enabled/deleted）与当前授权资料，供状态展示与授权维护回填。
 export function queryUsers(body, page, size) {
   return http.post('/user/all', pageBody(body, page, size))
 }

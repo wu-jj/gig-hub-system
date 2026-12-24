@@ -8,6 +8,7 @@ import com.scxd.gig.security.authentication.user.command.write.CreateUserCommand
 import com.scxd.gig.security.authentication.user.command.write.DeleteUserCommand;
 import com.scxd.gig.security.authentication.user.domain.UserInfo;
 import com.scxd.gig.security.authentication.user.domain.UserDutyChanged;
+import com.scxd.gig.security.authentication.user.dto.UserAdminDTO;
 import com.scxd.gig.security.authentication.user.dto.UserResponseDTO;
 import com.scxd.gig.security.authentication.user.factory.UserInfoFactory;
 import com.scxd.gig.security.authentication.user.infrastructure.UserRepository;
@@ -50,9 +51,9 @@ public class UserCommandService {
         userRepository.save(userInfo);
     }
 
-    public Page<UserResponseDTO> getUser(Request<QueryUserCommand> command) {
+    public Page<UserAdminDTO> getUser(Request<QueryUserCommand> command) {
         return userRepository.findAll(userRepository.toSpecification(command.body()), command.pageRequest())
-                .map(UserResponseDTO::of);
+                .map(UserAdminDTO::of);
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
