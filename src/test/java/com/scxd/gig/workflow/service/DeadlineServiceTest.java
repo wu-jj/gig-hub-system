@@ -12,6 +12,7 @@ import com.scxd.gig.workflow.repository.ShiftRepository;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.time.LocalDateTime;
@@ -28,7 +29,8 @@ class DeadlineServiceTest {
     private final DeadlineRepository tasks = mock(DeadlineRepository.class);
     private final ShiftRepository shifts = mock(ShiftRepository.class);
     private final WorkflowRuleService rules = mock(WorkflowRuleService.class);
-    private final DeadlineService service = new DeadlineService(tasks, shifts, rules);
+    private final ApplicationEventPublisher events = mock(ApplicationEventPublisher.class);
+    private final DeadlineService service = new DeadlineService(tasks, shifts, rules, events);
 
     DeadlineServiceTest() {
         when(rules.effective(5L)).thenReturn(WorkflowRule.defaults(5L));
@@ -198,7 +200,13 @@ class DeadlineServiceTest {
     @Test
     @DisplayName("未排班保留派出及两次时限，另告知主任缺少班次")
     void noShift() {
+        when(tasks.save(any(WorkflowDeadline.class))).thenAnswer(call -> {
+            WorkflowDeadline task = call.getArgument(0);
+            task.setId(11L);
+            return task;
+        });
         service.assigned(item(start, null), 5L, start);
+        verify(events).publishEvent(new MissingShiftReminder(11L, "R1"));
         assertThat(saved(3)).extracting(WorkflowDeadline::getTaskType)
                 .containsExactlyInAnyOrder(MISSING_SHIFT, RECEIPT_REMINDER, RECEIPT_TIMEOUT);
     }

@@ -113,7 +113,8 @@
         </el-table-column>
       </el-table>
 
-      <div class="gig-pager">
+      <!-- 先查到总条数再挂载分页，防止返回时按初始的零条记录把页码改成第一页。 -->
+      <div v-if="total > 0" class="gig-pager">
         <el-pagination
           v-model:current-page="page"
           v-model:page-size="size"
@@ -129,27 +130,21 @@
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { PURCHASE_APPROVAL_RESULT, PURCHASE_STATUS, optionsOf } from '@/constants/enums'
 import { queryPurchasePeople, queryPurchases } from '@/api/purchase'
-import { emptyPage } from '@/api/http'
+import { useOrderList } from '@/composables/useOrderList'
 import { formatDateTime, personName } from '@/utils/format'
 import StatusTag from '@/components/StatusTag.vue'
 
-const router = useRouter()
-
-const loading = ref(false)
-const queryFailed = ref(false)
-const rows = ref([])
-const total = ref(0)
-const page = ref(1)
-const size = ref(10)
-
-const defaultFilters = () => ({ status: '', requesterId: null, approverId: null, keyword: '', itemKeyword: '', latestOnly: false })
-const filters = reactive(defaultFilters())
-const submittedRange = ref([])
+// 返回时按最后一次成功查询的申请日期、版本范围和页码重查，审批后的状态以服务端为准。
+const {
+  filters, submittedRange, page, size, loading, queryFailed, rows, total,
+  reload, search, resetFilters, openOrder
+} = useOrderList(queryPurchases, {
+  status: '', requesterId: null, approverId: null, keyword: '', itemKeyword: '', latestOnly: false
+})
 const people = ref({ requesters: [], approvers: [] })
 const loadingPeople = ref(false)
 const peopleFailed = ref(false)
@@ -157,44 +152,18 @@ const personLabel = person => personName(person.snapshot, '账号') + ' #' + per
 
 const statusOptions = optionsOf(PURCHASE_STATUS)
 
-// 切换多个筛选条件时，避免慢请求把最新结果覆盖成上一次的列表。
-let serial = 0
-async function reload() {
-  const id = ++serial
-  loading.value = true
-  try {
-    const body = {
-      status: filters.status || undefined,
-      requesterId: filters.requesterId || undefined,
-      approverId: filters.approverId || undefined,
-      keyword: filters.keyword.trim() || undefined,
-      itemKeyword: filters.itemKeyword.trim() || undefined,
-      submittedFrom: submittedRange.value?.[0] || undefined,
-      submittedTo: submittedRange.value?.[1] || undefined,
-      latestOnly: filters.latestOnly ? true : undefined
-    }
-    const result = await queryPurchases(body, page.value, size.value)
-    if (id !== serial) return
-    const pageData = result ?? emptyPage()
-    queryFailed.value = false
-    rows.value = pageData.content ?? []
-    total.value = pageData.totalElements ?? 0
-  } catch {
-    if (id !== serial) return
-    queryFailed.value = true
-    rows.value = []
-    total.value = 0
-  } finally {
-    if (id === serial) loading.value = false
-  }
-}
+// 快速往返详情时，旧页面的人员候选不能触发新一轮查询。
+let disposed = false
+onBeforeUnmount(() => { disposed = true })
 
 async function refresh() {
   reload()
   if (loadingPeople.value) return
   loadingPeople.value = true
   try {
-    people.value = await queryPurchasePeople()
+    const options = await queryPurchasePeople()
+    if (disposed) return
+    people.value = options
     peopleFailed.value = false
     // 历史经办人即使停用仍可筛选。仅当权限或领用归属变化导致无可查记录时才清除失效条件。
     const removed = []
@@ -219,24 +188,13 @@ async function refresh() {
   }
 }
 
-function search() {
-  page.value = 1
-  reload()
-}
-
-function resetFilters() {
-  Object.assign(filters, defaultFilters())
-  submittedRange.value = []
-  search()
-}
-
 function openDetail(row) {
-  router.push({ name: 'PurchaseOrderDetail', params: { purchaseNo: row.purchaseNo } })
+  openOrder({ name: 'PurchaseOrderDetail', params: { purchaseNo: row.purchaseNo } })
 }
 
 function openRepair(repairNo) {
   if (!repairNo) return
-  router.push({ name: 'RepairOrderDetail', params: { repairNo } })
+  openOrder({ name: 'RepairOrderDetail', params: { repairNo } })
 }
 
 onMounted(refresh)

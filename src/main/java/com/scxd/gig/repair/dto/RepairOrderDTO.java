@@ -66,7 +66,7 @@ public record RepairOrderDTO(
         Integer correctionCount,
         @Schema(description = "首轮接单时间，响应时长起点")
         LocalDateTime acceptedAt,
-        @Schema(description = "主任确认成功时间，修复周期终点")
+        @Schema(description = "结单时间，主任验收通过时记录，区别于各轮维修完工时间")
         LocalDateTime doneAt,
         @Schema(description = "独立停机开始时间，缺值表示未采集")
         LocalDateTime downtimeStart,

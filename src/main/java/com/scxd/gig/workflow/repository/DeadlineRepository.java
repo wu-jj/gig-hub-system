@@ -31,6 +31,16 @@ public interface DeadlineRepository extends JpaRepository<WorkflowDeadline, Long
     @Query("select d from WorkflowDeadline d where d.id = :id")
     Optional<WorkflowDeadline> lockTask(Long id);
 
+    /** 在维修主单锁内按派工判重。旧任务可能只做过负责人重查，须同时查到原单事件和站内消息。 */
+    @Query("""
+            select count(m) > 0 from BizEvent e join BizMessage m on m.eventNo = e.operationNo
+            where e.businessType = com.scxd.gig.audit.enums.AuditBusinessType.REPAIR
+            and e.businessNo = :no and e.action = 'MISSING_SHIFT' and e.targetRecord = :assignment
+            and m.bizType = e.businessType and m.bizNo = e.businessNo
+            and m.type = com.scxd.gig.notification.enums.MessageType.REPAIR_COORDINATE
+            """)
+    boolean hasShiftReminder(String no, String assignment);
+
     List<WorkflowDeadline> findByBizTypeAndBizNoAndStatus(String bizType, String bizNo, String status);
 
     List<WorkflowDeadline> findByBizTypeAndSourceIdAndStatus(String bizType, Long sourceId, String status);

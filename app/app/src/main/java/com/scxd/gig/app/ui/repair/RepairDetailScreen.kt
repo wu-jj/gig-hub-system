@@ -15,6 +15,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -25,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.withResumed
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
 import com.scxd.gig.app.core.constant.Labels
@@ -68,9 +70,19 @@ fun RepairDetailScreen(
     navController: NavHostController,
     sourceEntry: NavBackStackEntry,
     onBack: () -> Unit,
+    onHandedOver: () -> Unit,
     onApplyPurchase: (String, Int) -> Unit
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    if (state.handedOver) {
+        // 两处交接按钮共用同一回执。切到后台或打开消息时，不能误退其他页面。
+        LaunchedEffect(sourceEntry) {
+            sourceEntry.lifecycle.withResumed {
+                if (navController.currentBackStackEntry === sourceEntry) onHandedOver()
+            }
+        }
+        return
+    }
     val detail = state.detail
     val order = detail?.order
 

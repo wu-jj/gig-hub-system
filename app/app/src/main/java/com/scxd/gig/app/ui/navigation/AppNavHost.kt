@@ -11,6 +11,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -79,6 +80,7 @@ import com.scxd.gig.app.ui.repair.RepairDetailScreen
 import com.scxd.gig.app.ui.repair.RepairDetailViewModel
 import com.scxd.gig.app.ui.repair.RepairListScreen
 import com.scxd.gig.app.ui.repair.RepairListViewModel
+import com.scxd.gig.app.ui.repair.canOpenRepair
 import com.scxd.gig.app.ui.statistics.StatisticsScreen
 import com.scxd.gig.app.ui.statistics.StatisticsViewModel
 import com.scxd.gig.app.ui.monitor.MonitorScreen
@@ -93,6 +95,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+
+/** 只向实际来源列表传回本次失效的维修单号，避免清空其他入口的筛选和分页。 */
+private const val HANDED_OVER_REPAIR = "handed_over_repair"
+private val repairLists = listOf(Routes.REPAIR_LIST, Routes.REPAIR_INBOX, Routes.REPAIR_ASSIGNED)
 
 /**
  * 导航图。
@@ -451,32 +457,31 @@ private fun WorkshopDestinations(
         // 维修线
         // ------------------------------------------------------------------
 
-        listOf(Routes.REPAIR_LIST, Routes.REPAIR_INBOX, Routes.REPAIR_ASSIGNED).forEach { route ->
-            composable(route) {
-                val mode = when (route) {
-                    Routes.REPAIR_INBOX -> WorkerOrderListMode.INBOX
-                    Routes.REPAIR_ASSIGNED -> WorkerOrderListMode.ASSIGNED
-                    else -> WorkerOrderListMode.GENERAL
-                }
+        repairLists.forEach { route ->
+            composable(route) { entry ->
+                val mode = entry.repairListMode()
                 val personal = mode != WorkerOrderListMode.GENERAL
                 val user = container.sessionStore.user
                 if (personal && (user?.hasRole(Roles.REPAIRER) != true || !user.hasPermission(Perm.REPAIR_QUERY))) {
                     return@composable
                 }
-                val viewModel: RepairListViewModel = viewModel(
-                    factory = containerFactory(container) {
-                        RepairListViewModel(it.repairRepository, it.sessionStore, mode)
-                    }
-                )
+                val viewModel = remember(entry) { entry.repairListModel(container) }
                 if (mode == WorkerOrderListMode.INBOX) {
                     RefreshOnChange(viewModel.state, { inbox.snapshot.receiptChanges("REPAIR_ACCEPT") },
                         { it.list.loading || it.list.loadingMore }, viewModel::refreshInbox)
+                }
+                LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+                    viewModel.onResume(entry.savedStateHandle.remove<String>(HANDED_OVER_REPAIR))
                 }
                 RepairListScreen(
                     viewModel = viewModel,
                     canCreate = !personal && user?.hasPermission(Perm.REPAIR_CREATE) == true,
                     onBack = { navController.popBackStack() },
-                    onOpen = { navController.navigate(Routes.repairDetail(it)) },
+                    onOpen = { number ->
+                        if (viewModel.state.value.canOpenRepair(number)) {
+                            navController.navigate(Routes.repairDetail(number))
+                        }
+                    },
                     onCreate = { navController.navigate(Routes.REPAIR_CREATE) },
                     title = when (route) {
                         Routes.REPAIR_INBOX -> "待接维修单"
@@ -528,6 +533,10 @@ private fun WorkshopDestinations(
                 navController = navController,
                 sourceEntry = entry,
                 onBack = { navController.popBackStack() },
+                onHandedOver = {
+                    navController.returnAfterHandover(repairNo, container)
+                    Toast.makeText(context, "交接申请已提交，已转主任安排", Toast.LENGTH_LONG).show()
+                },
                 onApplyPurchase = { no, roundNo ->
                     navController.navigate(Routes.purchaseApply(no, roundNo))
                 }
@@ -705,6 +714,31 @@ private fun WorkshopDestinations(
             }
         }
     }
+}
+
+private fun NavBackStackEntry.repairListMode() = when (destination.route) {
+    Routes.REPAIR_INBOX -> WorkerOrderListMode.INBOX
+    Routes.REPAIR_ASSIGNED -> WorkerOrderListMode.ASSIGNED
+    else -> WorkerOrderListMode.GENERAL
+}
+
+/** 按来源栈项取同一个列表，出栈前即可撤下旧卡片，不必等转场结束。 */
+private fun NavBackStackEntry.repairListModel(container: AppContainer): RepairListViewModel =
+    ViewModelProvider(this, containerFactory(container) {
+        RepairListViewModel(it.repairRepository, it.sessionStore, repairListMode())
+    })[RepairListViewModel::class.java]
+
+/** 消息、待办、统计和工作台恢复时会重新查询。提醒重复打开同一单时，一并退出相邻的旧详情。 */
+private fun NavHostController.returnAfterHandover(repairNo: String, container: AppContainer) {
+    do {
+        val source = previousBackStackEntry ?: return
+        if (source.destination.route in repairLists) {
+            source.repairListModel(container).removeHandedOver(repairNo)
+            source.savedStateHandle[HANDED_OVER_REPAIR] = repairNo
+        }
+        if (!popBackStack()) return
+    } while (source.destination.route == Routes.REPAIR_DETAIL &&
+        source.arguments?.getString(Routes.ARG_REPAIR_NO) == repairNo)
 }
 
 /** 页面进入时由 ON_RESUME 首刷。加载过程中收到变化只留最新一次，翻页或筛选完成后再补刷。 */

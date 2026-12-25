@@ -51,8 +51,8 @@ android {
         applicationId = "com.scxd.gig.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "1.0.6"
+        versionCode = 11
+        versionName = "1.0.7"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

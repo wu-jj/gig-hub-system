@@ -46,7 +46,7 @@
           <el-descriptions-item label="派工时间">{{ formatDateTime(order.dispatchedAt) }}</el-descriptions-item>
           <el-descriptions-item label="接单时间">{{ formatDateTime(order.acceptedAt) }}</el-descriptions-item>
           <el-descriptions-item label="期望修复时间">{{ formatDateTime(order.expectedAt) }}</el-descriptions-item>
-          <el-descriptions-item label="完工时间">{{ formatDateTime(order.doneAt) }}</el-descriptions-item>
+          <el-descriptions-item label="结单时间">{{ formatDateTime(order.doneAt) }}</el-descriptions-item>
           <el-descriptions-item label="当前轮次">{{ order.currentRoundNo ?? 0 }}</el-descriptions-item>
           <el-descriptions-item label="返工次数">{{ order.reworkCount ?? 0 }}</el-descriptions-item>
           <el-descriptions-item label="纠错次数">{{ order.correctionCount ?? 0 }}</el-descriptions-item>
@@ -412,7 +412,10 @@ async function reload() {
 }
 
 function goBack() {
-  if (window.history.state?.fromOrderList === 'RepairOrderList') {
+  // 采购列表和采购详情都能打开关联维修单，返回时保留各自的来源。
+  const source = window.history.state
+  if (source?.back && (['RepairOrderList', 'PurchaseOrderList', 'MessageList'].includes(source.fromOrderList) ||
+    source.fromOrderDetail === 'PurchaseOrderDetail')) {
     router.back()
     return
   }
@@ -420,7 +423,7 @@ function goBack() {
 }
 
 function openPurchase(purchaseNo) {
-  router.push({ name: 'PurchaseOrderDetail', params: { purchaseNo } })
+  router.push({ name: 'PurchaseOrderDetail', params: { purchaseNo }, state: { fromOrderDetail: 'RepairOrderDetail' } })
 }
 
 function businessVersion() {

@@ -4,6 +4,7 @@ import com.scxd.gig.audit.command.AuditCommand;
 import com.scxd.gig.audit.entity.BizEvent;
 import com.scxd.gig.audit.enums.AuditBusinessType;
 import com.scxd.gig.audit.service.AuditService;
+import com.scxd.gig.exception.ServiceException;
 import com.scxd.gig.notification.command.NotifyCommand;
 import com.scxd.gig.notification.command.TodoCommand;
 import com.scxd.gig.notification.enums.MessageType;
@@ -22,6 +23,7 @@ import com.scxd.gig.repair.service.RepairWorkflowService;
 import com.scxd.gig.repair.service.RepairHelperApprovalService;
 import com.scxd.gig.security.authentication.user.domain.UserInfo;
 import com.scxd.gig.security.authentication.user.infrastructure.UserRepository;
+import com.scxd.gig.util.TimeUtil;
 import com.scxd.gig.workflow.entity.EmployeeShiftSchedule;
 import com.scxd.gig.workflow.entity.WorkflowDeadline;
 import com.scxd.gig.workflow.entity.WorkflowDeadline.Outcome;
@@ -29,7 +31,10 @@ import com.scxd.gig.workflow.repository.DeadlineRepository;
 import com.scxd.gig.workflow.repository.ShiftRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.event.TransactionPhase;
+import org.springframework.transaction.event.TransactionalEventListener;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -60,6 +65,16 @@ public class DeadlineExecutor {
     private final AuditService audit;
     private final NotificationService notifications;
 
+    /**
+     * 派工提交后立即核对缺班，不依赖定时扫描。首派登记任务时主单还未入库，
+     * 故等派工成功后再独立办理。提醒失败只回滚本次提醒，保留原派工和待重试任务。
+     */
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void remindMissingShift(MissingShiftReminder reminder) {
+        execute(reminder.taskId(), reminder.repairNo(), TimeUtil::now);
+    }
+
     /** 业务动作、事件、站内消息、待办和执行标记同事务提交，异常时全部回滚。 */
     @Transactional
     public void execute(Long id, String no, Supplier<LocalDateTime> clock) {
@@ -67,14 +82,14 @@ public class DeadlineExecutor {
         WorkflowDeadline task = tasks.lockTask(id).orElse(null);
         // 排队等锁期间，临时授权或班次可能已经结束。办理和下一级计时共用取锁后的时点。
         LocalDateTime now = clock.get();
-        if (task == null || !no.equals(task.getBizNo()) || !"PENDING".equals(task.getStatus())
+        if (task == null || !"REPAIR".equals(task.getBizType()) || !no.equals(task.getBizNo()) || !"PENDING".equals(task.getStatus())
                 || task.getTriggerAt().isAfter(now)) {
             return;
         }
         Outcome outcome = order == null || order.getStatus().isTerminal() ? CANCELLED : switch (task.getTaskType()) {
             case CONFIRM_TIMEOUT -> confirm(order, task, now);
             case EXCEPTION_TIMEOUT -> exception(order, task, now);
-            default -> assignment(order, task, now) ? DONE : CANCELLED;
+            default -> assignment(order, task, now);
         };
         task.finish(outcome, now);
     }
@@ -86,30 +101,51 @@ public class DeadlineExecutor {
                 .ifPresent(task -> task.setRetryCount(task.getRetryCount() + 1));
     }
 
-    private boolean assignment(RepairOrder order, WorkflowDeadline task, LocalDateTime now) {
+    private Outcome assignment(RepairOrder order, WorkflowDeadline task, LocalDateTime now) {
         RepairAssignment item = assignments.findById(task.getSourceId()).orElse(null);
         if (item == null || !item.isEffective() || !order.getRepairNo().equals(item.getRepairNo())
                 || !task.getRecipientId().equals(item.getEmployeeId())
                 || (!item.isHelper() && !item.getId().equals(order.getCurrentAssignmentId()))) {
-            return false;
+            return CANCELLED;
         }
         EmployeeShiftSchedule shift = item.getScheduleId() == null ? null
                 : shifts.findById(item.getScheduleId()).orElse(null);
         if (MISSING_SHIFT.equals(task.getTaskType())) {
-            if (shift != null) return false;
-            Long leader = roster.dutyLeader(item.getEmployeeId(), order.getWorkshopId(), now);
-            if (leader == null) {
-                deadlines.schedule(task.getBizNo(), task.getSourceId(), MISSING_SHIFT,
-                        item.getEmployeeId(), 0, now.plusMinutes(5));
-                return true;
-            }
-            send(order, task, leader, MessageType.REPAIR_COORDINATE, "派工缺少班次，请核对排班",
-                    "应答时限按派出时间计算，无法自动判定下班时间", now);
-            return true;
+            return shift == null ? missingShift(order, item, task, now) : CANCELLED;
         }
         if (HANDOVER_REMINDER.equals(task.getTaskType()) || SHIFT_END.equals(task.getTaskType())) {
-            return handover(order, item, task, shift, now);
+            return handover(order, item, task, shift, now) ? DONE : CANCELLED;
         }
+        return receipt(order, item, task, shift, now) ? DONE : CANCELLED;
+    }
+
+    /** 同一派工只提醒一次。员工接单并不补齐排班，改派、结束或补班后不再追发。 */
+    private Outcome missingShift(RepairOrder order, RepairAssignment item, WorkflowDeadline task, LocalDateTime now) {
+        String no = order.getRepairNo();
+        String assignment = item.getId().toString();
+        if (item.getEndedAt() != null || !Objects.equals(item.getRoundNo(), order.getCurrentRoundNo())
+                || tasks.hasShiftReminder(no, assignment)) {
+            return CANCELLED;
+        }
+        Long leader = roster.dutyLeader(item.getEmployeeId(), order.getWorkshopId(), now);
+        if (leader == null) {
+            deadlines.schedule(no, item.getId(), MISSING_SHIFT, item.getEmployeeId(), 0, now.plusMinutes(5));
+            return RECHECKED;
+        }
+        // 借调人员由所属车间维护排班，原单只提醒有权协调的负责人。
+        String action = item.isHelper() ? "请协调协作人员所属车间补录排班" : "请补录排班";
+        String summary = "第 " + item.getRoundNo() + " 轮第 " + item.getAssignmentNo()
+                + " 次派工缺少班次，" + action + "。应答时限按派出时间计算，无法自动判定下班时间";
+        send(order, task, leader, MessageType.REPAIR_COORDINATE, "派工缺少班次，请核对排班", summary, now);
+        // 消息服务可能跳过重复通知。只有消息与原单流水确实关联，才允许提交提醒结果。
+        if (!tasks.hasShiftReminder(no, assignment)) {
+            throw new ServiceException("补录排班提醒未写入站内消息，请重试");
+        }
+        return DONE;
+    }
+
+    private boolean receipt(RepairOrder order, RepairAssignment item, WorkflowDeadline task,
+                            EmployeeShiftSchedule shift, LocalDateTime now) {
         if (!pending(item)) return false;
         if (shift != null && (!item.getEmployeeId().equals(shift.workerId())
                 || !now.isBefore(deadlines.endOfDuty(shift)))) return false;

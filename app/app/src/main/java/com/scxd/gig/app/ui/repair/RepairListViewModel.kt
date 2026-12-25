@@ -73,6 +73,19 @@ class RepairListViewModel(
         load(1)
     }
 
+    /** 出栈前让在途查询失效，避免慢响应在转场中把旧派次放回列表。 */
+    internal fun removeHandedOver(repairNo: String) {
+        generation++
+        _state.update { it.withoutHandedOver(repairNo) }
+    }
+
+    /** 恢复时按保存的单号再核对一次，再按已提交的筛选重查。 */
+    internal fun onResume(handedOver: String?) {
+        if (handedOver != null) _state.update { it.withoutHandedOver(handedOver) }
+        val preserve = handedOver != null || mode == WorkerOrderListMode.INBOX
+        load(1, preservePages = preserve && _state.value.list.loaded)
+    }
+
     /** 前台接单提醒沿用上次已提交的条件，不能把正在输入的关键词提前提交。 */
     fun refreshInbox() {
         if (mode == WorkerOrderListMode.INBOX) load(1, preservePages = true)
@@ -115,6 +128,17 @@ class RepairListViewModel(
     private companion object {
         const val PAGE_SIZE = 20
     }
+}
+
+/** 转场时旧卡片的点击回调可能尚未销毁，以当前列表为准。 */
+internal fun RepairListViewModel.UiState.canOpenRepair(repairNo: String) =
+    list.items.any { it.repairNo == repairNo }
+
+/** 仅移除本次交接前的缓存，重新派回本人或兼岗可查的单据由服务端列表重新给出。 */
+internal fun RepairListViewModel.UiState.withoutHandedOver(repairNo: String): RepairListViewModel.UiState {
+    val retained = list.items.filterNot { it.repairNo == repairNo }
+    if (retained.size == list.items.size) return this
+    return copy(list = list.copy(items = retained, totalElements = (list.totalElements - 1).coerceAtLeast(0)))
 }
 
 /** 待接协作可发生在维修中等任意阶段，不能再用主单状态或主修编号限制协作人。 */

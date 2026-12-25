@@ -9,6 +9,7 @@ import com.scxd.gig.workflow.entity.WorkflowRule;
 import com.scxd.gig.workflow.repository.DeadlineRepository;
 import com.scxd.gig.workflow.repository.ShiftRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -40,6 +41,7 @@ public class DeadlineService {
     private final DeadlineRepository tasks;
     private final ShiftRepository shifts;
     private final WorkflowRuleService rules;
+    private final ApplicationEventPublisher events;
 
     /** 未审批的跨车间增援不能提前发提醒；在岗派出则以派出时间为应答计时起点。 */
     public void assigned(RepairAssignment assignment, Long workshopId, LocalDateTime now) {
@@ -53,7 +55,11 @@ public class DeadlineService {
                       WorkflowRule rule) {
         LocalDateTime base = assignedAt;
         if (shift == null) {
-            assignmentTask(assignment, MISSING_SHIFT, assignedAt);
+            // 首派时主单尚未入库，等派工流水写完再办理。五分钟后的重查仍由定时任务负责。
+            WorkflowDeadline reminder = assignmentTask(assignment, MISSING_SHIFT, assignedAt);
+            if (reminder != null) {
+                events.publishEvent(new MissingShiftReminder(reminder.getId(), assignment.getRepairNo()));
+            }
         } else {
             if (shift.getStartAt().isAfter(assignedAt)) {
                 base = shift.getStartAt();
@@ -243,15 +249,15 @@ public class DeadlineService {
         return tasks.findByBizTypeAndBizNoAndStatus("REPAIR", repairNo, "PENDING");
     }
 
-    private void assignmentTask(RepairAssignment assignment, String type, LocalDateTime trigger) {
-        schedule(assignment.getRepairNo(), assignment.getId(), type, assignment.getEmployeeId(), 0, trigger);
+    private WorkflowDeadline assignmentTask(RepairAssignment assignment, String type, LocalDateTime trigger) {
+        return schedule(assignment.getRepairNo(), assignment.getId(), type, assignment.getEmployeeId(), 0, trigger);
     }
 
-    /** 与 MySQL DATETIME 秒精度保持一致，恢复旧排班时复用已撤销任务，不重复发送已执行的事件。 */
-    void schedule(String no, Long source, String type, Long recipient, int level, LocalDateTime time) {
+    /** 仅返回本次新增或恢复的任务。按数据库秒精度判重，已登记的任务不再重复触发。 */
+    WorkflowDeadline schedule(String no, Long source, String type, Long recipient, int level, LocalDateTime time) {
         LocalDateTime trigger = time.withNano(0);
         WorkflowDeadline task = tasks.existing(no, source, type, recipient, level, trigger).orElse(null);
-        if (task != null && !"CANCELLED".equals(task.getStatus())) return;
+        if (task != null && !"CANCELLED".equals(task.getStatus())) return null;
         if (task == null) {
             task = new WorkflowDeadline();
             task.setBizNo(no);
@@ -264,7 +270,7 @@ public class DeadlineService {
         task.setStatus("PENDING");
         task.setRetryCount(0);
         task.setExecutedAt(null);
-        tasks.save(task);
+        return tasks.save(task);
     }
 
     private LocalDateTime later(LocalDateTime first, LocalDateTime second) {

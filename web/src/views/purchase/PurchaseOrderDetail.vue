@@ -326,17 +326,30 @@ async function reload() {
 }
 
 function goBack() {
+  // 从列表或关联维修单进入时回到原页面，直接打开详情时回到新的采购列表。
+  const source = window.history.state
+  if (source?.back && (['PurchaseOrderList', 'MessageList'].includes(source.fromOrderList) ||
+    source.fromOrderDetail === 'RepairOrderDetail')) {
+    router.back()
+    return
+  }
   router.push({ name: 'PurchaseOrderList' })
 }
 
 function openRepair(repairNo) {
   if (!repairNo) return
-  router.push({ name: 'RepairOrderDetail', params: { repairNo } })
+  router.push({ name: 'RepairOrderDetail', params: { repairNo }, state: { fromOrderDetail: 'PurchaseOrderDetail' } })
 }
 
 function openVersion(targetNo) {
   if (!targetNo || targetNo === purchaseNo.value) return
-  router.push({ name: 'PurchaseOrderDetail', params: { purchaseNo: targetNo } })
+  // 同组版本共用一条详情历史，反复切换版本后一次返回即可回到原查询。
+  const { fromOrderList, fromOrderDetail } = window.history.state ?? {}
+  router.replace({
+    name: 'PurchaseOrderDetail',
+    params: { purchaseNo: targetNo },
+    state: { fromOrderList, fromOrderDetail }
+  })
 }
 
 let pendingForm

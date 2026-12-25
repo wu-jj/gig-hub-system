@@ -123,7 +123,7 @@ class RosterServiceTest {
         WorkflowRule rule = WorkflowRule.defaults(5L);
         rule.change(10, 15, 30, 20, 35, 15, 2L, start);
         when(rules.effective(5L)).thenReturn(rule);
-        DeadlineService deadlines = new DeadlineService(tasks, shifts, rules);
+        DeadlineService deadlines = new DeadlineService(tasks, shifts, rules, event -> {});
         AuditService audit = mock(AuditService.class);
         when(audit.recordSystem(any())).thenReturn(mock(BizEvent.class));
         NotificationService notifications = mock(NotificationService.class);

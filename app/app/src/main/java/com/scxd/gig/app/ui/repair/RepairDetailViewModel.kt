@@ -54,10 +54,12 @@ class RepairDetailViewModel(
         override val message: String? = null,
         override val messageTone: Tone = Tone.INFO,
         /** 当前登录身份。放进状态而不是现取会话，保证界面判断与发起请求的是同一个账号。 */
-        val user: UserVo? = null
+        val user: UserVo? = null,
+        /** 主修已交接，保留回执直到当前详情退出，禁止再按原派次回读。 */
+        val handedOver: Boolean = false
     ) : DetailPhotoPage<UiState> {
         override fun updatePhotos(records: List<PendingPhotoEntity>, busy: Boolean, text: String?, tone: Tone) =
-            copy(pendingPhotos = records, uploading = busy, message = text, messageTone = tone)
+            if (handedOver) this else copy(pendingPhotos = records, uploading = busy, message = text, messageTone = tone)
 
         val order: RepairOrderDto? get() = detail?.order
     }
@@ -88,12 +90,14 @@ class RepairDetailViewModel(
     }
 
     private fun load() {
+        // 交接期间可能收到后台补传成功事件，退出动画或恢复前台也不再查询已失权的原单。
+        if (_state.value.handedOver) return
         photos.loadingStarted()
         val request = ++generation
         _state.update { it.copy(loading = true, error = null) }
         viewModelScope.launch {
             val response = repository.detail(repairNo)
-            if (generation != request) return@launch
+            if (generation != request || _state.value.handedOver) return@launch
             response
                 .onSuccess { detail ->
                     _state.update { it.copy(loading = false, detail = detail, error = null) }
@@ -144,7 +148,7 @@ class RepairDetailViewModel(
             scheduleId = scheduleId,
             exceptionNo = exceptionNo
         )
-        act(request) { id -> repository.workflow(request.copy(requestId = id)) }
+        act(request, action) { id -> repository.workflow(request.copy(requestId = id)) }
     }
 
     fun requestConfirm(remark: String?) = withOrder({ RepairAction.REQUEST_CONFIRM in it.actions }) { order ->
@@ -203,6 +207,7 @@ class RepairDetailViewModel(
     /** 接单、通知、验收、交接及领导代办都以当前身份和详情可办动作为准。 */
     private fun withOrder(allowed: (RepairActions) -> Boolean, block: (RepairOrderDto) -> Unit) {
         val state = _state.value
+        if (state.handedOver) return
         val detail = state.detail
         val order = detail?.order
         if (detail == null || order == null || order.repairNo != repairNo || order.businessVersion == null) {
@@ -222,6 +227,7 @@ class RepairDetailViewModel(
 
     private fun act(
         command: Any,
+        action: RepairAction? = null,
         block: suspend (String) -> Result<RepairActionResult>
     ) {
         val current = _state.value
@@ -232,36 +238,44 @@ class RepairDetailViewModel(
         viewModelScope.launch {
             val requestId = requestIds.forCommand(command)
 
-            block(requestId).fold(
-                onSuccess = {
-                    requestIds.clear()
-                    _state.update {
-                        it.copy(submitting = false, message = "操作成功", messageTone = Tone.SUCCESS)
-                    }
-                    load()
-                },
-                onFailure = { error ->
-                    // 被改派或已由他人处理时，撤销旧入口。断网则保留本次请求标识供重试。
-                    val refresh = error is ApiException && (error.needsRefresh || error.isForbidden)
-                    if (refresh) requestIds.clear()
-                    _state.update {
-                        it.copy(
-                            submitting = false,
-                            message = if (error is ApiException && error.isNetwork) {
-                                "操作结果尚未确认，请联网刷新后核实，勿重复派工"
-                            } else error.message ?: "操作失败",
-                            messageTone = Tone.DANGER
-                        )
-                    }
-                    if (refresh) load()
-                }
-            )
+            val result = block(requestId)
+            val error = result.exceptionOrNull()
+            // 被改派或已由他人处理时，撤销旧入口。断网则保留本次请求标识供重试。
+            val refresh = error is ApiException && (error.needsRefresh || error.isForbidden)
+            _state.update { it.afterAction(action, result) }
+            if (_state.value.handedOver) {
+                requestIds.clear()
+            } else if (refresh || (result.isSuccess && action != RepairAction.HANDOVER)) {
+                requestIds.clear()
+                load()
+            }
         }
     }
 
     private companion object {
         const val BIZ_TYPE = "REPAIR"
     }
+}
+
+/** 只有本人提交的交接收到本单待交接回执，才收起详情。取消、断网及其他动作均不能代替交接成功。 */
+internal fun RepairDetailViewModel.UiState.afterAction(
+    action: RepairAction?,
+    result: Result<RepairActionResult>
+): RepairDetailViewModel.UiState {
+    val receipt = result.getOrElse { error ->
+        val text = if (error is ApiException && error.isNetwork) {
+            "操作结果尚未确认，请联网刷新后核实，勿重复派工"
+        } else error.message ?: "操作失败"
+        return copy(submitting = false, message = text, messageTone = Tone.DANGER)
+    }
+    if (action != RepairAction.HANDOVER) {
+        return copy(submitting = false, message = "操作成功", messageTone = Tone.SUCCESS)
+    }
+    if (receipt.repairNo == null || receipt.repairNo != order?.repairNo || receipt.status != "WAIT_HANDOVER") {
+        return copy(submitting = false, message = "交接结果尚未确认，请联系主任核实", messageTone = Tone.WARNING)
+    }
+    // 只撤下页面快照，保留本机照片队列和服务器原始凭证。
+    return RepairDetailViewModel.UiState(loading = false, user = user, handedOver = true)
 }
 
 /**

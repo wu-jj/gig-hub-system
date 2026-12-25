@@ -27,8 +27,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.scxd.gig.app.core.constant.Labels
 import com.scxd.gig.app.core.util.TimeUtil
@@ -81,10 +79,6 @@ fun RepairListScreen(
     val location = rememberOrderLocation()
     var searching by rememberSaveable { mutableStateOf(mode == WorkerOrderListMode.GENERAL) }
     var toggled by rememberSaveable(state.status, state.keyword) { mutableStateOf(emptyList<String>()) }
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        if (mode == WorkerOrderListMode.INBOX && list.loaded) viewModel.refreshInbox() else viewModel.refresh()
-    }
-
     Scaffold(
         topBar = {
             GigTopBar(title = title, onBack = onBack, onRefresh = viewModel::refresh) {
